@@ -189,7 +189,7 @@ VOID _app_listview_addlogitem (
 
 	item_id = _r_listview_getitemcount (hwnd, IDC_LOG);
 
-	_r_listview_additem (hwnd, IDC_LOG, item_id, LPSTR_TEXTCALLBACK, I_IMAGECALLBACK, 0, _app_listview_createcontext (log_hash));
+	_r_listview_additem (hwnd, IDC_LOG, item_id, LPSTR_TEXTCALLBACK, I_IMAGECALLBACK, I_GROUPIDCALLBACK, _app_listview_createcontext (log_hash));
 }
 
 VOID _app_listview_clearitems (
@@ -699,6 +699,11 @@ VOID _app_listview_refreshgroups (
 		group1_title = IDS_TAB_APPS;
 		group2_title = IDS_TAB_SERVICES;
 		group3_title = IDS_TAB_PACKAGES;
+	}
+	else if (listview_id == IDC_LOG)
+	{
+		group1_title = IDS_GROUP_ALLOWED;
+		group2_title = IDS_GROUP_BLOCKED;
 	}
 	else if (listview_id == IDC_APP_RULES_ID)
 	{
