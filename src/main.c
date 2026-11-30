@@ -1859,17 +1859,8 @@ VOID _app_tabs_init (
 
 VOID _app_initialize_once ()
 {
-	ULONG privileges[] = {
-		SE_SECURITY_PRIVILEGE,
-		SE_TAKE_OWNERSHIP_PRIVILEGE,
-		SE_INC_BASE_PRIORITY_PRIVILEGE,
-		SE_BACKUP_PRIVILEGE,
-		SE_RESTORE_PRIVILEGE,
-		SE_DEBUG_PRIVILEGE,
-	};
-
-	R_STRINGREF svchost_sr = PR_STRINGREF_INIT (PATH_SVCHOST);
-	R_STRINGREF wusvc_sr = PR_STRINGREF_INIT (PATH_WUSVC);
+	ULONG privileges[] = {SE_SECURITY_PRIVILEGE,SE_TAKE_OWNERSHIP_PRIVILEGE,SE_INC_BASE_PRIORITY_PRIVILEGE,SE_BACKUP_PRIVILEGE,SE_RESTORE_PRIVILEGE,SE_DEBUG_PRIVILEGE};
+	R_STRINGREF svchost_sr = PR_STRINGREF_INIT (PATH_SVCHOST), wusvc_sr = PR_STRINGREF_INIT (PATH_WUSVC);
 	R_ENVIRONMENT environment;
 
 	// set privileges
@@ -1889,7 +1880,7 @@ VOID _app_initialize_once ()
 	_r_sys_setenvironment (&environment, THREAD_PRIORITY_BELOW_NORMAL, IoPriorityLow, MEMORY_PRIORITY_NORMAL);
 
 	_r_workqueue_initialize (&resolver_queue, 6, &environment, L"ResolverQueue");
-	_r_workqueue_initialize (&log_queue, 6, &environment, L"PacketsQueue");
+	_r_workqueue_initialize (&log_queue, 6, &environment, L"LogQueue");
 
 	_r_sys_setenvironment (&environment, THREAD_PRIORITY_HIGHEST, IoPriorityHigh, MEMORY_PRIORITY_NORMAL);
 
@@ -1954,6 +1945,9 @@ VOID _app_initialize_once ()
 
 	// initialize rules array object
 	rules_list = _r_obj_createlist (0x10, &_r_obj_dereference);
+
+	// initialize auto rules list (publisher / path pattern)
+	_app_autorules_initialize ();
 
 	// initialize rules configuration table
 	rules_config = _r_obj_createhashtable (sizeof (ITEM_RULE_CONFIG), 0x10, &_app_dereferenceruleconfig);
@@ -2897,10 +2891,22 @@ INT_PTR CALLBACK DlgProc (
 
 					return 0;
 				}
+				else if (ctrl_id >= IDX_AUTORULES && ctrl_id < (IDX_AUTORULES + AUTORULES_MAX))
+				{
+					_app_autorules_removefrommenu (hwnd, ctrl_id);
+
+					return 0;
+				}
 			}
 
 			switch (ctrl_id)
 			{
+				case IDM_AUTORULES:
+				{
+					_app_autorules_showmanager (hwnd);
+					break;
+				}
+
 				case IDCANCEL: // process Esc key
 				{
 					if (GetFocus () == config.hsearchbar)
