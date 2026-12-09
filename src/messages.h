@@ -7,6 +7,10 @@ VOID _app_message_initialize (
 	_In_ HWND hwnd
 );
 
+VOID _app_message_trayensure (
+	_In_ HWND hwnd
+);
+
 FORCEINLINE VOID _app_message_uninitialize (
 	_In_ HWND hwnd
 )

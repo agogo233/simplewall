@@ -2263,6 +2263,10 @@ INT_PTR CALLBACK DlgProc (
 
 				_app_listview_flushredraw (hwnd);
 			}
+			else if (wparam == TRAY_ENSURE_TIMER_ID)
+			{
+				_app_message_trayensure (hwnd);
+			}
 
 			break;
 		}

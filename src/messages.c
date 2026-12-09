@@ -112,6 +112,46 @@ VOID _app_message_initialize (
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLENOTIFICATIONS_CHK, _r_config_getboolean_ex(L"IsNotificationsEnabled", TRUE, NULL));
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLELOG_CHK, _r_config_getboolean_ex(L"IsLogEnabled", FALSE, NULL));
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLEUILOG_CHK, _r_config_getboolean_ex(L"IsLogUiEnabled", FALSE, NULL));
+
+	// check tray icon existence periodically (issue #1844)
+	SetTimer (hwnd, TRAY_ENSURE_TIMER_ID, TRAY_ENSURE_TIMEOUT, NULL);
+}
+
+VOID _app_message_trayensure (
+	_In_ HWND hwnd
+)
+{
+	NOTIFYICONDATA nid;
+	LONG icon_size;
+	static UINT retry_count = 0;
+
+	// probe tray icon
+	_r_tray_initialize (&nid, hwnd, &GUID_TrayIcon, RM_TRAYICON);
+
+	nid.uFlags |= NIF_TIP;
+
+	_r_str_copy (nid.szTip, RTL_NUMBER_OF (nid.szTip), _r_app_getname ());
+
+	if (Shell_NotifyIconW (NIM_MODIFY, &nid))
+	{
+		retry_count = 0;
+
+		KillTimer (hwnd, TRAY_ENSURE_TIMER_ID);
+
+		return;
+	}
+
+	// recreate tray icon
+	icon_size = _r_dc_getsystemmetrics (SM_CXSMICON, _r_dc_gettaskbardpi ());
+
+	_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _r_sys_loadsharedicon (_r_sys_getimagebase (), MAKEINTRESOURCE (_app_getstateicon (_wfp_getinstalltypecached ())), icon_size), _r_app_getname (), FALSE);
+
+	if (++retry_count >= TRAY_ENSURE_MAX_RETRIES)
+	{
+		retry_count = 0;
+
+		KillTimer (hwnd, TRAY_ENSURE_TIMER_ID);
+	}
 }
 
 VOID _app_message_localize (
