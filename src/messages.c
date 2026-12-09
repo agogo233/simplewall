@@ -1817,7 +1817,7 @@ VOID _app_command_idtorules (
 	if (!ptr_rule)
 		return;
 
-	while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+	while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 	{
 		app_hash = _app_listview_getappcontext (hwnd, tab_context->listview_id, item_id);
 
@@ -1883,7 +1883,7 @@ VOID _app_command_idtotimers (
 	{
 		rules = _r_obj_createlist (0x10, &_r_obj_dereference);
 
-		while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+		while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 		{
 			app_hash = _app_listview_getappcontext (hwnd, tab_context->listview_id, item_id);
 			ptr_app = _app_getappitem (app_hash);
@@ -2083,7 +2083,7 @@ VOID _app_command_copy (
 
 	_r_obj_initializestringbuilder (&sb, 0x200);
 
-	while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+	while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 	{
 		if (ctrl_id == IDM_COPY)
 		{
@@ -2151,7 +2151,7 @@ VOID _app_command_checkbox (
 
 	if (tab_context->listview_id >= IDC_APPS_PROFILE && tab_context->listview_id <= IDC_APPS_UWP)
 	{
-		while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+		while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 		{
 			hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
 			ptr_app = _app_getappitem ((ULONG)hash_code);
@@ -2193,7 +2193,7 @@ VOID _app_command_checkbox (
 	}
 	else if (tab_context->listview_id >= IDC_RULES_BLOCKLIST && tab_context->listview_id <= IDC_RULES_CUSTOM)
 	{
-		while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+		while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 		{
 			hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
 			ptr_rule = _app_getrulebyid (hash_code);
@@ -2250,9 +2250,8 @@ VOID _app_command_delete (
 	PITEM_APP ptr_app;
 	PITEM_RULE ptr_rule;
 	ULONG_PTR enum_key = 0, rule_idx;
-	LPARAM lparam;
 	ULONG_PTR hash_code;
-	INT item_count, selected_count;
+	INT item_count, selected_count, visible_count = 0;
 
 	tab_context = _app_listview_getcontext (hwnd, INT_ERROR);
 
@@ -2286,10 +2285,10 @@ VOID _app_command_delete (
 			if (!_r_listview_isitemselected (hwnd, tab_context->listview_id, i))
 				continue;
 
-			lparam = _r_listview_getitemlparam (hwnd, tab_context->listview_id, i);
-
-			if (_app_listview_isitemhidden (lparam))
+			if (_app_listview_isitemhiddenbyid (hwnd, tab_context->listview_id, i))
 				continue;
+
+			visible_count += 1;
 
 			string = _r_listview_getitemtext (hwnd, tab_context->listview_id, i, 0);
 
@@ -2309,6 +2308,13 @@ VOID _app_command_delete (
 
 		_r_str_trimstring (&string->sr, &crlf, PR_TRIM_END_ONLY);
 
+		if (!visible_count)
+		{
+			_r_obj_dereference (string);
+
+			return;
+		}
+
 		if (_r_show_message (hwnd, MB_YESNO | MB_ICONEXCLAMATION, NULL, string->buffer) != IDYES)
 		{
 			_r_obj_dereference (string);
@@ -2324,6 +2330,9 @@ VOID _app_command_delete (
 	for (INT i = item_count - 1; i != INT_ERROR; i--)
 	{
 		if (!_r_listview_isitemselected (hwnd, tab_context->listview_id, i))
+			continue;
+
+		if (_app_listview_isitemhiddenbyid (hwnd, tab_context->listview_id, i))
 			continue;
 
 		if (tab_context->listview_id == IDC_APPS_PROFILE)
@@ -2451,7 +2460,7 @@ VOID _app_command_disable (
 	if (!tab_context || (!(tab_context->listview_id >= IDC_APPS_PROFILE && tab_context->listview_id <= IDC_APPS_UWP) && tab_context->listview_id != IDC_LOG))
 		return;
 
-	while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+	while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 	{
 		app_hash = _app_listview_getappcontext (hwnd, tab_context->listview_id, item_id);
 
@@ -2521,7 +2530,7 @@ VOID _app_command_openeditor (
 		case IDC_APPS_SERVICE:
 		case IDC_APPS_UWP:
 		{
-			while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+			while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 			{
 				hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
 
@@ -2529,7 +2538,7 @@ VOID _app_command_openeditor (
 					_r_obj_addhashtableitem (ptr_rule->apps, hash_code, NULL);
 			}
 
-			item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, INT_ERROR);
+			item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, INT_ERROR);
 
 			if (item_id != INT_ERROR)
 			{
@@ -2551,7 +2560,7 @@ VOID _app_command_openeditor (
 		{
 			ptr_rule->action = FWP_ACTION_BLOCK;
 
-			item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, INT_ERROR);
+			item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, INT_ERROR);
 
 			if (item_id != INT_ERROR)
 			{
@@ -2600,7 +2609,7 @@ VOID _app_command_openeditor (
 
 		case IDC_LOG:
 		{
-			item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, INT_ERROR);
+			item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, INT_ERROR);
 
 			if (item_id != INT_ERROR)
 			{
@@ -2689,7 +2698,7 @@ VOID _app_command_properties (
 	if (!tab_context)
 		return;
 
-	item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, INT_ERROR);
+	item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, INT_ERROR);
 
 	if (item_id == INT_ERROR)
 		return;

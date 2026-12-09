@@ -403,6 +403,58 @@ BOOLEAN _app_listview_isitemhidden (
 	return !!context->is_hidden;
 }
 
+BOOLEAN _app_listview_isitemhiddenbyid (
+	_In_ HWND hwnd,
+	_In_ INT listview_id,
+	_In_ INT item_id
+)
+{
+	if (!((listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID))
+		return FALSE;
+
+	return _app_listview_isitemhidden (_r_listview_getitemlparam (hwnd, listview_id, item_id));
+}
+
+_Success_ (return != INT_ERROR)
+INT _app_listview_getnextselectedvisible (
+	_In_ HWND hwnd,
+	_In_ INT listview_id,
+	_In_ INT item_id
+)
+{
+	while ((item_id = _r_listview_getnextselected (hwnd, listview_id, item_id)) != INT_ERROR)
+	{
+		if (!_app_listview_isitemhiddenbyid (hwnd, listview_id, item_id))
+			return item_id;
+	}
+
+	return INT_ERROR;
+}
+
+VOID _app_listview_selectall (
+	_In_ HWND hwnd,
+	_In_ INT listview_id
+)
+{
+	INT item_count;
+
+	if (_r_obj_isstringempty (config.search_string))
+	{
+		_r_listview_setitemstate (hwnd, listview_id, INT_ERROR, LVIS_SELECTED, LVIS_SELECTED);
+		return;
+	}
+
+	item_count = _r_listview_getitemcount (hwnd, listview_id);
+
+	for (INT i = 0; i < item_count; i++)
+	{
+		if (_app_listview_isitemhiddenbyid (hwnd, listview_id, i))
+			continue;
+
+		_r_listview_setitemstate (hwnd, listview_id, i, LVIS_SELECTED, LVIS_SELECTED);
+	}
+}
+
 _Success_ (return != INT_ERROR)
 INT _app_listview_finditem (
 	_In_ HWND hwnd,

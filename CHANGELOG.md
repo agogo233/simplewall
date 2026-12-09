@@ -18,6 +18,7 @@ v3.9.2 Beta (21 November 2026)
 - updated project sdk
 
 Local changes (unreleased)
+- fixed "Select all" and bulk operations affecting items hidden by the search filter
 - fixed race condition in app timers which could lead to crash or double free
 - fixed possible buffer overread when loading malformed profile file
 - fixed profile version range validation

@@ -1314,7 +1314,7 @@ INT_PTR CALLBACK EditorPagesProc (
 
 					_app_listview_lock (hwnd, listview_id);
 
-					while ((item_id = _r_listview_getnextselected (hwnd, listview_id, item_id)) != INT_ERROR)
+					while ((item_id = _app_listview_getnextselectedvisible (hwnd, listview_id, item_id)) != INT_ERROR)
 					{
 						_r_listview_setitemcheck (hwnd, listview_id, item_id, new_val);
 					}
@@ -1388,7 +1388,7 @@ INT_PTR CALLBACK EditorPagesProc (
 						break;
 					}
 
-					item_id = _r_listview_getnextselected (hwnd, listview_id, INT_ERROR);
+					item_id = _app_listview_getnextselectedvisible (hwnd, listview_id, INT_ERROR);
 
 					if (item_id != INT_ERROR)
 					{
@@ -1422,7 +1422,7 @@ INT_PTR CALLBACK EditorPagesProc (
 
 					_r_obj_initializestringbuilder (&sb, 0);
 
-					while ((item_id = _r_listview_getnextselected (hwnd, listview_id, item_id)) != INT_ERROR)
+					while ((item_id = _app_listview_getnextselectedvisible (hwnd, listview_id, item_id)) != INT_ERROR)
 					{
 						string = _r_listview_getitemtext (hwnd, listview_id, item_id, 0);
 

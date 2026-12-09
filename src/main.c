@@ -3479,7 +3479,7 @@ INT_PTR CALLBACK DlgProc (
 
 					if (tab_context->listview_id >= IDC_APPS_PROFILE && tab_context->listview_id <= IDC_APPS_UWP)
 					{
-						while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+						while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 						{
 							hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
 							ptr_app = _app_getappitem (hash_code);
@@ -3503,7 +3503,7 @@ INT_PTR CALLBACK DlgProc (
 					}
 					else if (tab_context->listview_id == IDC_NETWORK)
 					{
-						while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+						while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 						{
 							hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
 							ptr_network = _app_network_getitem (hash_code);
@@ -3527,7 +3527,7 @@ INT_PTR CALLBACK DlgProc (
 					}
 					else if (tab_context->listview_id == IDC_LOG)
 					{
-						while ((item_id = _r_listview_getnextselected (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
+						while ((item_id = _app_listview_getnextselectedvisible (hwnd, tab_context->listview_id, item_id)) != INT_ERROR)
 						{
 							hash_code = (ULONG)_app_listview_getitemcontext (hwnd, tab_context->listview_id, item_id);
 							ptr_log = _app_getlogitem (hash_code);
@@ -3606,7 +3606,7 @@ INT_PTR CALLBACK DlgProc (
 						break;
 
 					if (GetFocus () == GetDlgItem (hwnd, tab_context->listview_id))
-						_r_listview_setitemstate (hwnd, tab_context->listview_id, INT_ERROR, LVIS_SELECTED, LVIS_SELECTED);
+						_app_listview_selectall (hwnd, tab_context->listview_id);
 
 					break;
 				}

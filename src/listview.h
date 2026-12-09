@@ -127,6 +127,24 @@ BOOLEAN _app_listview_isitemhidden (
 	_In_ LPARAM lparam
 );
 
+BOOLEAN _app_listview_isitemhiddenbyid (
+	_In_ HWND hwnd,
+	_In_ INT listview_id,
+	_In_ INT item_id
+);
+
+_Success_ (return != INT_ERROR)
+INT _app_listview_getnextselectedvisible (
+	_In_ HWND hwnd,
+	_In_ INT listview_id,
+	_In_ INT item_id
+);
+
+VOID _app_listview_selectall (
+	_In_ HWND hwnd,
+	_In_ INT listview_id
+);
+
 _Success_ (return != INT_ERROR)
 INT _app_listview_finditem (
 	_In_ HWND hwnd,
