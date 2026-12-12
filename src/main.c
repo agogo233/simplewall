@@ -2283,6 +2283,8 @@ INT_PTR CALLBACK DlgProc (
 				_r_workqueue_destroy (&wfp_queue);
 			}
 
+			_app_profile_save_flush ();
+
 			_r_tray_destroy (hwnd, &GUID_TrayIcon);
 
 			_wfp_uninitialize (_wfp_getenginehandle (), FALSE);

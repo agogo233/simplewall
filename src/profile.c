@@ -1714,6 +1714,117 @@ CleanupExit:
 	return status;
 }
 
+// deferred profile saving: coalesces high-frequency saves (netevent collector hot path)
+// into at most one flush every PROFILE_FLUSH_TIMEOUT seconds
+
+static PTP_TIMER hprofile_flush_timer = NULL;
+static R_QUEUED_LOCK lock_profile_flush = PR_QUEUED_LOCK_INIT;
+static volatile LONG is_profile_dirty = 0;
+static volatile LONG is_profile_flush_scheduled = 0;
+static volatile LONG is_profile_flush_stopped = 0;
+
+static VOID NTAPI _app_profile_flush_callback (
+	_Inout_ PTP_CALLBACK_INSTANCE instance,
+	_Inout_opt_ PVOID context,
+	_Inout_ PTP_TIMER timer
+)
+{
+	_InterlockedExchange (&is_profile_flush_scheduled, 0);
+
+	if (_InterlockedCompareExchange (&is_profile_flush_stopped, 0, 0))
+		return; // shutdown flush is in progress
+
+	if (_InterlockedExchange (&is_profile_dirty, 0))
+		_app_profile_save (NULL);
+}
+
+VOID _app_profile_save_deferred (
+	VOID
+)
+{
+	PTP_TIMER htimer;
+	LARGE_INTEGER timestamp;
+	FILETIME file_time;
+	NTSTATUS status;
+
+	if (_InterlockedCompareExchange (&is_profile_flush_stopped, 0, 0))
+	{
+		// shutdown in progress, a scheduled flush will never run
+		_app_profile_save (NULL);
+
+		return;
+	}
+
+	_InterlockedExchange (&is_profile_dirty, 1);
+
+	if (_InterlockedCompareExchange (&is_profile_flush_scheduled, 1, 0))
+		return; // flush already scheduled
+
+	status = STATUS_SUCCESS;
+
+	_r_queuedlock_acquireexclusive (&lock_profile_flush);
+
+	if (hprofile_flush_timer)
+	{
+		_r_unixtime_to_filetime (_r_unixtime_now () + PROFILE_FLUSH_TIMEOUT, &file_time);
+
+		_r_calc_filetime2largeinteger (&file_time, &timestamp);
+
+		status = TpSetTimer (hprofile_flush_timer, &timestamp, 0, 0);
+	}
+	else
+	{
+		status = TpAllocTimer (&htimer, &_app_profile_flush_callback, NULL, NULL);
+
+		if (NT_SUCCESS (status))
+		{
+			_r_unixtime_to_filetime (_r_unixtime_now () + PROFILE_FLUSH_TIMEOUT, &file_time);
+
+			_r_calc_filetime2largeinteger (&file_time, &timestamp);
+
+			status = TpSetTimer (htimer, &timestamp, 0, 0);
+
+			hprofile_flush_timer = htimer;
+		}
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_profile_flush);
+
+	if (!NT_SUCCESS (status))
+	{
+		_InterlockedExchange (&is_profile_flush_scheduled, 0);
+
+		_r_log (LOG_LEVEL_ERROR, NULL, L"TpAllocTimer", NULL, status);
+	}
+
+	// the shutdown flush may have completed while arming, the scheduled callback will never run
+	if (_InterlockedCompareExchange (&is_profile_flush_stopped, 0, 0))
+		_app_profile_save (NULL);
+}
+
+VOID _app_profile_save_flush (
+	VOID
+)
+{
+	PTP_TIMER htimer;
+
+	// stop deferred saves and pending flush callbacks
+	_InterlockedExchange (&is_profile_flush_stopped, 1);
+
+	_r_queuedlock_acquireexclusive (&lock_profile_flush);
+
+	htimer = hprofile_flush_timer;
+	hprofile_flush_timer = NULL;
+
+	_r_queuedlock_releaseexclusive (&lock_profile_flush);
+
+	if (htimer)
+		TpReleaseTimer (htimer); // waits for an outstanding callback
+
+	if (_InterlockedExchange (&is_profile_dirty, 0))
+		_app_profile_save (NULL);
+}
+
 NTSTATUS _app_profile_save (
 	_In_opt_ HWND hwnd
 )

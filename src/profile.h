@@ -274,6 +274,17 @@ NTSTATUS _app_profile_save (
 	_In_opt_ HWND hwnd
 );
 
+// deferred saving: coalesces high-frequency saves (netevent collector hot path)
+// into periodic flushes; call the flush at shutdown to persist pending changes
+
+VOID _app_profile_save_deferred (
+	VOID
+);
+
+VOID _app_profile_save_flush (
+	VOID
+);
+
 // auto rules
 
 VOID NTAPI _app_dereferenceautorule (

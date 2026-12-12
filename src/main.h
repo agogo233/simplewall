@@ -128,6 +128,7 @@ typedef enum _ENUM_INFO_DATA2
 #define DIVIDER_TRIM SZ_CRLF L" "
 
 #define BACKUP_HOURS_PERIOD _r_calc_hours2seconds (4) // made backup every X hour(s) (default)
+#define PROFILE_FLUSH_TIMEOUT 30 // seconds between deferred profile saves (netevent collector hot path)
 
 #define LEN_IP_MAX 0x44
 #define MAP_CACHE_MAX 0x0384 // limit for caching hashtable

@@ -589,9 +589,18 @@ VOID CALLBACK _wfp_logcallback (
 	}
 	else if ((log->flags & FWPM_NET_EVENT_FLAG_APP_ID_SET) == FWPM_NET_EVENT_FLAG_APP_ID_SET && log->app_id)
 	{
+		WCHAR long_path[0x400];
+
 		path = _r_obj_createstring ((LPCWSTR)(log->app_id));
 
 		_r_obj_movereference ((PVOID_PTR)&ptr_log->path, _r_path_dospathfromnt (&path->sr));
+
+		// expand short path to keep the event hash consistent with the app table hash (issue #640)
+		if (ptr_log->path && _r_str_findchar (&ptr_log->path->sr, L'~', FALSE) != SIZE_MAX)
+		{
+			if (GetLongPathNameW (ptr_log->path->buffer, long_path, RTL_NUMBER_OF (long_path)))
+				_r_obj_movereference ((PVOID_PTR)&ptr_log->path, _r_obj_createstring (long_path));
+		}
 
 		ptr_log->app_hash = _r_str_gethash2 (&ptr_log->path->sr, TRUE);
 
@@ -1349,7 +1358,7 @@ VOID NTAPI _app_logthread (
 			if (hwnd)
 				_app_listview_updateby_id (hwnd, ptr_app->type, PR_UPDATE_TYPE);
 
-			_app_profile_save (hwnd);
+			_app_profile_save_deferred ();
 		}
 	}
 
@@ -1363,7 +1372,7 @@ VOID NTAPI _app_logthread (
 		{
 			is_autoruleapplied = TRUE;
 
-			_app_profile_save (hwnd);
+			_app_profile_save_deferred ();
 		}
 	}
 
