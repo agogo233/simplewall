@@ -1770,7 +1770,7 @@ VOID _app_profile_save_deferred (
 
 		_r_calc_filetime2largeinteger (&file_time, &timestamp);
 
-		status = TpSetTimer (hprofile_flush_timer, &timestamp, 0, 0);
+		TpSetTimer (hprofile_flush_timer, &timestamp, 0, 0);
 	}
 	else
 	{
@@ -1782,7 +1782,7 @@ VOID _app_profile_save_deferred (
 
 			_r_calc_filetime2largeinteger (&file_time, &timestamp);
 
-			status = TpSetTimer (htimer, &timestamp, 0, 0);
+			TpSetTimer (htimer, &timestamp, 0, 0);
 
 			hprofile_flush_timer = htimer;
 		}
