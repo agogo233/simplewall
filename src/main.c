@@ -188,7 +188,7 @@ VOID _app_config_apply (
 		case IDC_LOADONSTARTUP_CHK:
 		case IDM_LOADONSTARTUP_CHK:
 		{
-			new_val = !_r_autorun_isenabled ();
+			new_val = !_app_autorun_isenabled ();
 			break;
 		}
 
@@ -346,9 +346,9 @@ VOID _app_config_apply (
 		case IDC_LOADONSTARTUP_CHK:
 		case IDM_LOADONSTARTUP_CHK:
 		{
-			_r_autorun_enable (hsettings ? hsettings : hwnd, new_val);
+			_app_autorun_enable (hsettings ? hsettings : hwnd, new_val);
 
-			is_enabled = _r_autorun_isenabled ();
+			is_enabled = _app_autorun_isenabled ();
 
 			if (hmenu)
 				_r_menu_checkitem (hmenu, IDM_LOADONSTARTUP_CHK, 0, MF_BYCOMMAND, is_enabled);
@@ -691,7 +691,7 @@ INT_PTR CALLBACK SettingsProc (
 					_r_button_setcheck (hwnd, IDC_ALWAYSONTOP_CHK, _r_config_getboolean_ex(L"AlwaysOnTop", FALSE, NULL));
 
 #if defined(APP_HAVE_AUTORUN)
-					_r_button_setcheck (hwnd, IDC_LOADONSTARTUP_CHK, _r_autorun_isenabled ());
+					_r_button_setcheck (hwnd, IDC_LOADONSTARTUP_CHK, _app_autorun_isenabled ());
 #endif // APP_HAVE_AUTORUN
 
 					_r_button_setcheck (hwnd, IDC_STARTMINIMIZED_CHK, _r_config_getboolean_ex(L"IsStartMinimized", FALSE, NULL));

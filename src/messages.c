@@ -67,7 +67,7 @@ VOID _app_message_initialize (
 		_r_menu_checkitem (hmenu, IDM_SIZE_SMALL, IDM_SIZE_EXTRALARGE, MF_BYCOMMAND, menu_id);
 		_r_menu_checkitem (hmenu, IDM_ICONSISHIDDEN, 0, MF_BYCOMMAND, _r_config_getboolean_ex(L"IsIconsHidden", FALSE, NULL));
 		_r_menu_checkitem (hmenu, IDM_USEDARKTHEME_CHK, 0, MF_BYCOMMAND, _r_theme_isenabled ());
-		_r_menu_checkitem (hmenu, IDM_LOADONSTARTUP_CHK, 0, MF_BYCOMMAND, _r_autorun_isenabled ());
+		_r_menu_checkitem (hmenu, IDM_LOADONSTARTUP_CHK, 0, MF_BYCOMMAND, _app_autorun_isenabled ());
 		_r_menu_checkitem (hmenu, IDM_STARTMINIMIZED_CHK, 0, MF_BYCOMMAND, _r_config_getboolean_ex(L"IsStartMinimized", FALSE, NULL));
 		_r_menu_checkitem (hmenu, IDM_SKIPUACWARNING_CHK, 0, MF_BYCOMMAND, _r_skipuac_isenabled ());
 		_r_menu_checkitem (hmenu, IDM_CHECKUPDATES_CHK, 0, MF_BYCOMMAND, _r_update_isenabled (FALSE));
@@ -112,6 +112,10 @@ VOID _app_message_initialize (
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLENOTIFICATIONS_CHK, _r_config_getboolean_ex(L"IsNotificationsEnabled", TRUE, NULL));
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLELOG_CHK, _r_config_getboolean_ex(L"IsLogEnabled", FALSE, NULL));
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLEUILOG_CHK, _r_config_getboolean_ex(L"IsLogUiEnabled", FALSE, NULL));
+
+	// clear stale autostart registry entry when task-based autostart is in use
+	if (_app_autorun_isenabled ())
+		_app_autorun_clearrunkey ();
 
 	// check tray icon existence periodically (issue #1844)
 	SetTimer (hwnd, TRAY_ENSURE_TIMER_ID, TRAY_ENSURE_TIMEOUT, NULL);

@@ -281,6 +281,7 @@ FORCEINLINE VOID _r_rebar_setinfo (
 	_r_wnd_sendmessage (hwnd, ctrl_id, RB_SETBANDINFO, (WPARAM)band_index, (LPARAM)rbi);
 }
 
+#include "autorun.h"
 #include "controls.h"
 #include "db.h"
 #include "editor.h"

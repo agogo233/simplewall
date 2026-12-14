@@ -60,6 +60,9 @@
     <ClCompile Include="src\icons.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\autorun.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\db.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -132,6 +135,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\icons.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\autorun.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\db.h">
