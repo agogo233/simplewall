@@ -526,7 +526,7 @@ static VOID NTAPI _pair_ruleapp_cleanup (
 	_In_ PVOID data
 )
 {
-	PAIR_RULEAPP *pair = (PAIR_RULEAPP)data;
+	PAIR_RULEAPP *pair = (PAIR_RULEAPP *)data;
 
 	if (pair)
 	{
@@ -741,7 +741,7 @@ VOID _app_profile_normalizeapps (
 
 		while (_r_obj_enumhashtable (ptr_rule->apps, NULL, &hash_code, &enum_apps))
 		{
-			pair = (PAIR_RULEAPP)_r_mem_allocatesafe (sizeof (PAIR_RULEAPP));
+			pair = (PAIR_RULEAPP *)_r_mem_allocatesafe (sizeof (PAIR_RULEAPP));
 
 			if (!pair)
 				continue;
@@ -762,7 +762,7 @@ VOID _app_profile_normalizeapps (
 	{
 		for (i = 0; i < _r_obj_getlistsize (snapshot); i++)
 		{
-			pair = (PAIR_RULEAPP)_r_obj_getlistitem (snapshot, i);
+			pair = (PAIR_RULEAPP *)_r_obj_getlistitem (snapshot, i);
 
 			if (pair && !_app_isappfound (pair->app_hash))
 			{
@@ -781,7 +781,7 @@ VOID _app_profile_normalizeapps (
 
 			for (i = 0; i < _r_obj_getlistsize (orphans); i++)
 			{
-				pair = (PAIR_RULEAPP)_r_obj_getlistitem (orphans, i);
+				pair = (PAIR_RULEAPP *)_r_obj_getlistitem (orphans, i);
 
 				if (_r_obj_removehashtableitem (pair->ptr_rule->apps, pair->app_hash) &&
 					_r_obj_isempty (pair->ptr_rule->apps) && pair->ptr_rule->is_enabled && !pair->ptr_rule->is_readonly)
