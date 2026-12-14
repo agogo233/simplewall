@@ -68,6 +68,12 @@ PITEM_APP _app_addapplication (
 	_In_opt_ PR_STRING real_path
 );
 
+// merge legacy 8.3 short path entries into their long path counterparts and
+// drop rule references to missing apps (issue #640); runs at profile load
+
+VOID _app_profile_normalizeapps (
+);
+
 PITEM_RULE _app_addrule (
 	_In_opt_ PR_STRING name,
 	_In_opt_ PR_STRING rule_remote,

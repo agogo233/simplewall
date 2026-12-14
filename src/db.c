@@ -420,12 +420,24 @@ VOID _app_db_parse_rule (
 
 		while (sr.length != 0)
 		{
+			WCHAR path_full[0x400];
+			R_STRINGREF path_full_sr;
+
 			_r_str_splitatchar (&sr, DIVIDER_APP[0], &first_part, &sr);
 
 			status = _r_str_environmentexpandstring (NULL, &first_part, &path_string);
 
 			if (status != STATUS_SUCCESS)
 				_r_obj_movereference ((PVOID_PTR)&path_string, _r_obj_createstring2 (&first_part));
+
+			// expand short path to keep the rule app hash consistent with the app table hash (issue #640)
+			if (_r_str_findchar (&path_string->sr, L'~', FALSE) != SIZE_MAX &&
+				GetLongPathNameW (path_string->buffer, path_full, RTL_NUMBER_OF (path_full)))
+			{
+				_r_obj_initializestringref (&path_full_sr, path_full);
+
+				_r_obj_movereference ((PVOID_PTR)&path_string, _r_obj_createstring2 (&path_full_sr));
+			}
 
 			app_hash = _r_str_gethash2 (&path_string->sr, TRUE);
 

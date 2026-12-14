@@ -23,6 +23,8 @@ Local changes (unreleased)
 - fixed possible buffer overread when loading malformed profile file
 - fixed profile version range validation
 - fixed concurrent access to the apps table
+- fixed custom rules toggled in the app editor not taking effect until the profile was re-applied
+- merged legacy 8.3 short path app entries into their long path counterparts and dropped rule references to missing apps (issue #640)
 - deprecated insecure "Encrypted" profile type (hardcoded key); it is grayed out in menu and new profiles are saved as compressed instead, existing encrypted profiles remain readable
 
 v3.9.1 Beta (22 July 2026)

@@ -508,6 +508,303 @@ PITEM_APP _app_addapplication (
 	return (PITEM_APP)_r_obj_reference (ptr_app);
 }
 
+// issue #640: legacy 8.3 short path entries are hashed differently than event
+// paths, so they never match the long path entry of the same program and user
+// decisions made on them are silently ignored. merge them into their long path
+// counterparts and drop rule references pointing to missing apps. runs at
+// profile load, before listviews are filled and filters are installed. the
+// work lists hold their own references so entries stay valid even if the
+// netevent collector or a runtime profile reload frees them meanwhile.
+
+typedef struct _PAIR_RULEAPP
+{
+	PITEM_RULE ptr_rule;
+	ULONG app_hash;
+} PAIR_RULEAPP, *PPAIR_RULEAPP;
+
+static VOID NTAPI _pair_ruleapp_cleanup (
+	_In_ PVOID data
+)
+{
+	PAIR_RULEAPP *pair = (PAIR_RULEAPP)data;
+
+	if (pair)
+	{
+		_r_obj_dereference (pair->ptr_rule);
+		_r_mem_free (pair);
+	}
+}
+
+VOID _app_profile_normalizeapps (
+)
+{
+	PITEM_APP ptr_app = NULL;
+	PAIR_RULEAPP *pair;
+	PR_LIST work_list = NULL, snapshot = NULL, orphans = NULL;
+	BOOLEAN is_changed = FALSE;
+	ULONG_PTR enum_key, enum_apps, hash_code, i, rule_idx;
+
+	// collect regular apps still stored under a 8.3 short path
+
+	_r_queuedlock_acquireexclusive (&lock_apps);
+
+	enum_key = 0;
+
+	while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&ptr_app, NULL, &enum_key))
+	{
+		if (ptr_app->type != DATA_APP_REGULAR || _r_obj_isstringempty (ptr_app->real_path))
+			continue;
+
+		if (_r_str_findchar (&ptr_app->real_path->sr, L'~', FALSE) == SIZE_MAX)
+			continue;
+
+		if (!work_list)
+			work_list = _r_obj_createlist (0x10, &_r_obj_dereference);
+
+		_r_obj_addlistitem (work_list, _r_obj_reference (ptr_app));
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_apps);
+
+	// merge every collected entry
+
+	if (work_list)
+	{
+		for (i = 0; i < _r_obj_getlistsize (work_list); i++)
+		{
+			WCHAR path_full[0x400];
+			R_STRINGREF long_sr;
+			PR_STRING long_path = NULL;
+			PITEM_APP ptr_check, ptr_target;
+			BOOLEAN is_present = FALSE;
+			ULONG_PTR new_hash = 0;
+
+			ptr_app = (PITEM_APP)_r_obj_getlistitem (work_list, i);
+
+			if (!ptr_app)
+				continue;
+
+			// entry may have disappeared or the file may have been removed
+			_r_queuedlock_acquireexclusive (&lock_apps);
+
+			ptr_check = (PITEM_APP)_r_obj_findhashtablepointer (apps_table, ptr_app->app_hash);
+
+			is_present = !!ptr_check && ptr_check == ptr_app;
+
+			if (ptr_check)
+				_r_obj_dereference (ptr_check);
+
+			if (!is_present ||
+				!GetLongPathNameW (ptr_app->real_path->buffer, path_full, RTL_NUMBER_OF (path_full)))
+			{
+				_r_queuedlock_releaseexclusive (&lock_apps);
+				continue;
+			}
+
+			_r_queuedlock_releaseexclusive (&lock_apps);
+
+			_r_obj_initializestringref (&long_sr, path_full);
+
+			long_path = _r_obj_createstring2 (&long_sr);
+
+			new_hash = _r_str_gethash2 (&long_sr, TRUE);
+
+			if (new_hash == ptr_app->app_hash)
+			{
+				_r_obj_dereference (long_path);
+				continue;
+			}
+
+			// migrate rule references from the short to the long path hash
+			_r_queuedlock_acquireexclusive (&lock_rules);
+
+			for (rule_idx = 0; rule_idx < _r_obj_getlistsize (rules_list); rule_idx++)
+			{
+				PITEM_RULE ptr_rule = (PITEM_RULE)_r_obj_getlistitem (rules_list, rule_idx);
+
+				if (ptr_rule && _r_obj_removehashtableitem (ptr_rule->apps, ptr_app->app_hash))
+					_r_obj_addhashtableitem (ptr_rule->apps, new_hash, NULL);
+			}
+
+			_r_queuedlock_releaseexclusive (&lock_rules);
+
+			// locate the long path entry, create it when it does not exist yet
+			// (_app_addapplication must run without holding lock_apps)
+
+			_r_queuedlock_acquireexclusive (&lock_apps);
+
+			ptr_check = (PITEM_APP)_r_obj_findhashtablepointer (apps_table, ptr_app->app_hash);
+
+			is_present = !!ptr_check && ptr_check == ptr_app;
+
+			if (ptr_check)
+				_r_obj_dereference (ptr_check);
+
+			if (!is_present)
+			{
+				// the short path entry is gone, the migration is obsolete
+				_r_queuedlock_releaseexclusive (&lock_apps);
+				_r_obj_dereference (long_path);
+				continue;
+			}
+
+			ptr_target = (PITEM_APP)_r_obj_findhashtablepointer (apps_table, new_hash);
+
+			_r_queuedlock_releaseexclusive (&lock_apps);
+
+			if (!ptr_target)
+			{
+				ptr_target = _app_addapplication (NULL, DATA_APP_REGULAR, long_path, NULL, NULL);
+			}
+
+			if (!ptr_target)
+			{
+				_r_obj_dereference (long_path);
+				continue;
+			}
+
+			// merge state and drop the legacy entry
+			_r_queuedlock_acquireexclusive (&lock_apps);
+
+			ptr_check = (PITEM_APP)_r_obj_findhashtablepointer (apps_table, ptr_app->app_hash);
+
+			is_present = !!ptr_check && ptr_check == ptr_app;
+
+			if (ptr_check)
+				_r_obj_dereference (ptr_check);
+
+			if (is_present)
+			{
+				// a decision of the long path entry wins, take the short path
+				// one only where the target has no decision yet
+				if (!ptr_target->is_enabled && !ptr_target->is_silent)
+				{
+					ptr_target->is_enabled = ptr_app->is_enabled;
+					ptr_target->is_silent = ptr_app->is_silent;
+				}
+
+				if (ptr_app->is_undeletable)
+					ptr_target->is_undeletable = TRUE;
+
+				if (ptr_target->last_notify < ptr_app->last_notify)
+					ptr_target->last_notify = ptr_app->last_notify;
+
+				if (!ptr_target->timer && ptr_app->timer)
+					ptr_target->timer = ptr_app->timer;
+
+				if (!ptr_target->comment && ptr_app->comment)
+				{
+					ptr_target->comment = ptr_app->comment;
+					ptr_app->comment = NULL;
+				}
+
+				if (!ptr_target->hash && ptr_app->hash)
+				{
+					ptr_target->hash = ptr_app->hash;
+					ptr_app->hash = NULL;
+				}
+
+				if (!_r_obj_isempty (ptr_app->guids))
+				{
+					_r_obj_addarrayitems (ptr_target->guids, ptr_app->guids->items, ptr_app->guids->count);
+					_r_obj_cleararray (ptr_app->guids);
+				}
+
+				// the pointer table cleanup releases the stored entry
+				_r_obj_removehashtableitem (apps_table, ptr_app->app_hash);
+
+				is_changed = TRUE;
+			}
+
+			_r_queuedlock_releaseexclusive (&lock_apps);
+
+			_r_obj_dereference (ptr_target);
+
+			_r_obj_dereference (long_path);
+		}
+
+		_r_obj_dereference (work_list);
+	}
+
+	// snapshot rule app references, then drop ones pointing to missing apps
+
+	_r_queuedlock_acquireexclusive (&lock_rules);
+
+	for (rule_idx = 0; rule_idx < _r_obj_getlistsize (rules_list); rule_idx++)
+	{
+		PITEM_RULE ptr_rule = (PITEM_RULE)_r_obj_getlistitem (rules_list, rule_idx);
+
+		if (!ptr_rule || _r_obj_isempty (ptr_rule->apps))
+			continue;
+
+		enum_apps = 0;
+
+		while (_r_obj_enumhashtable (ptr_rule->apps, NULL, &hash_code, &enum_apps))
+		{
+			pair = (PAIR_RULEAPP)_r_mem_allocatesafe (sizeof (PAIR_RULEAPP));
+
+			if (!pair)
+				continue;
+
+			pair->ptr_rule = (PITEM_RULE)_r_obj_reference (ptr_rule);
+			pair->app_hash = (ULONG)hash_code;
+
+			if (!snapshot)
+				snapshot = _r_obj_createlist (0x20, _pair_ruleapp_cleanup);
+
+			_r_obj_addlistitem (snapshot, pair);
+		}
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_rules);
+
+	if (snapshot)
+	{
+		for (i = 0; i < _r_obj_getlistsize (snapshot); i++)
+		{
+			pair = (PAIR_RULEAPP)_r_obj_getlistitem (snapshot, i);
+
+			if (pair && !_app_isappfound (pair->app_hash))
+			{
+				if (!orphans)
+					orphans = _r_obj_createlist (_r_obj_getlistsize (snapshot), NULL);
+
+				_r_obj_addlistitem (orphans, pair);
+
+				is_changed = TRUE;
+			}
+		}
+
+		if (orphans)
+		{
+			_r_queuedlock_acquireexclusive (&lock_rules);
+
+			for (i = 0; i < _r_obj_getlistsize (orphans); i++)
+			{
+				pair = (PAIR_RULEAPP)_r_obj_getlistitem (orphans, i);
+
+				if (_r_obj_removehashtableitem (pair->ptr_rule->apps, pair->app_hash) &&
+					_r_obj_isempty (pair->ptr_rule->apps) && pair->ptr_rule->is_enabled && !pair->ptr_rule->is_readonly)
+				{
+					// no more target apps: disable like _app_ruleremoveapp. readonly (system) rules
+					// are kept as is, an empty app set there means "apply to all apps"
+					pair->ptr_rule->is_enabled = FALSE;
+					pair->ptr_rule->is_haveerrors = FALSE;
+				}
+			}
+
+			_r_queuedlock_releaseexclusive (&lock_rules);
+
+			_r_obj_dereference (orphans);
+		}
+
+		_r_obj_dereference (snapshot);
+	}
+
+	if (is_changed)
+		_r_log (LOG_LEVEL_INFO, NULL, TEXT (__FUNCTION__), NULL, 0);
+}
+
 PITEM_RULE _app_addrule (
 	_In_opt_ PR_STRING name,
 	_In_opt_ PR_STRING rule_remote,
@@ -1701,6 +1998,10 @@ CleanupExit:
 			_app_profile_load_internal (hwnd, profile_info.profile_path_internal, MAKEINTRESOURCE (IDR_PROFILE_INTERNAL), &profile_info.profile_internal_timestamp);
 
 		_app_profile_load_fallback ();
+
+		// merge legacy 8.3 short path entries (issue #640)
+
+		_app_profile_normalizeapps ();
 
 		if (hwnd)
 		{

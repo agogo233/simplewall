@@ -1673,6 +1673,7 @@ INT_PTR CALLBACK EditorProc (
 
 					HWND hmain, hpage_apps, hpage_general, hpage_rule;
 					PR_LIST rules = NULL;
+					PR_LIST rules_apply = NULL;
 					PITEM_RULE ptr_rule;
 					PR_STRING string;
 					WCHAR buffer[0x80];
@@ -1828,8 +1829,13 @@ INT_PTR CALLBACK EditorProc (
 									{
 										item_id = _app_listview_finditem (hmain, listview_id, rule_idx);
 
-										if (item_id != INT_ERROR)
-											_app_setruletoapp (hmain, ptr_rule, item_id, context->ptr_app, _r_listview_isitemchecked (hpage_rule, IDC_APP_RULES_ID, i));
+										if (item_id != INT_ERROR && _app_setruletoapp (hmain, ptr_rule, item_id, context->ptr_app, _r_listview_isitemchecked (hpage_rule, IDC_APP_RULES_ID, i)))
+										{
+											if (!rules_apply)
+												rules_apply = _r_obj_createlist (0x04, NULL);
+
+											_r_obj_addlistitem_ex (rules_apply, ptr_rule, NULL);
+										}
 									}
 								}
 							}
@@ -1850,11 +1856,18 @@ INT_PTR CALLBACK EditorProc (
 							else
 							{
 								_wfp_createappfilters (_wfp_getenginehandle (), rules, DBG_ARG, FALSE);
+
+								// re-apply the rule filters for rules toggled in the custom rules page
+								if (rules_apply)
+									_wfp_createrulefilters (_wfp_getenginehandle (), rules_apply, DBG_ARG, FALSE);
 							}
 						}
 
 						_r_obj_dereference (rules);
 					}
+
+					if (rules_apply)
+						_r_obj_dereference (rules_apply);
 
 					EndDialog (hwnd, 1);
 
