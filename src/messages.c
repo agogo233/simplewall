@@ -83,7 +83,7 @@ VOID _app_message_initialize (
 		_r_menu_checkitem (hmenu, IDM_PROFILETYPE_PLAIN, IDM_PROFILETYPE_ENCRYPTED, MF_BYCOMMAND, IDM_PROFILETYPE_PLAIN + _r_calc_clamp (_r_config_getlong_ex(L"ProfileType", 0, NULL), 0, 1));
 
 		_r_menu_checkitem (hmenu, IDM_CONNECTIONS_ENABLE, 0, MF_BYCOMMAND, _r_config_getboolean_ex (L"IsNetworkMonitorEnabled", TRUE, NULL));
-		_r_menu_checkitem (hmenu, IDM_CONNECTIONS_SHOWAITCONNECTIONS, 0, MF_BYCOMMAND, _r_config_getboolean_ex (L"IsNetworkShowWaitConnections", TRUE, NULL));
+		_r_menu_checkitem (hmenu, IDM_CONNECTIONS_SHOWAITCONNECTIONS, 0, MF_BYCOMMAND, _r_config_getboolean_ex (L"IsNetworkShowWaitConnections", FALSE, NULL));
 		_r_menu_checkitem (hmenu, IDM_CONNECTIONS_MEASUREUDPTRAFFIC, 0, MF_BYCOMMAND, _r_config_getboolean_ex (L"IsUdpTrafficEnabled", FALSE, NULL));
 
 		is_enabled = _r_config_getboolean_ex(L"IsHashesEnabled", FALSE, NULL);
