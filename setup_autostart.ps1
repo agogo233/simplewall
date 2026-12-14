@@ -1,29 +1,37 @@
 <#
 .SYNOPSIS
-Verify and configure simplewall silent elevated autostart (skip-UAC).
+Configure simplewall silent elevated autostart via a dedicated scheduled task.
 
 .DESCRIPTION
 Manual prerequisites (on Windows, once):
   1) Put simplewall.exe in a non-user-writable folder (e.g. C:\Program Files\simplewall).
   2) Run it as administrator and check "Skip User Account Control prompt warning"
-     in Settings -> General. This creates the scheduled task "simplewallTask".
-This script only:
+     in Settings -> General. This creates the scheduled task "simplewallTask"
+     (used for manual non-elevated launches; keep it checked).
+This script:
   - checks the exe folder is not writable by normal users
   - verifies "simplewallTask" exists with highest run level and matching action path
-  - sets the HKCU Run entry (name "simplewall", data "<exe>" -minimized)
-It never creates or modifies the scheduled task itself; the task is owned by simplewall.
-Use -Rollback to remove the Run entry; remove the task via simplewall settings.
+  - registers the scheduled task "SimplewallAutostart" (at logon with a
+    delay, -DelaySeconds parameter, default 10s, highest run level,
+    interactive) to start simplewall minimized and elevated
+  - removes the HKCU Run entry (name "simplewall") to avoid double startup
+Leave "Load on startup" unchecked in simplewall settings; the Run entry it
+manages is superseded by the scheduled task.
+Use -Rollback to remove the scheduled task and restore the Run entry.
+Requires elevated PowerShell (task registration and rollback need admin rights).
 #>
 [CmdletBinding()]
 param(
     [string] $ExePath,
+    [int] $DelaySeconds = 10,
     [switch] $Rollback
 )
 
 $ErrorActionPreference = 'Stop'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $valueName = 'simplewall'
-$taskName = 'simplewallTask'
+$taskName = 'SimplewallAutostart'
+$skipuacTaskName = 'simplewallTask'
 
 function Test-SecureLocation {
     param([string] $Path)
@@ -55,25 +63,25 @@ function Test-SecureLocation {
 function Test-SkipUacTask {
     param([string] $ExpectedExe)
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
-        throw "Get-ScheduledTask is unavailable; check task $taskName manually."
+        throw "Get-ScheduledTask is unavailable; check task $skipuacTaskName manually."
     }
-    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName $skipuacTaskName -ErrorAction SilentlyContinue
     if (-not $task) {
-        Write-Host "[!] Scheduled task '$taskName' not found."
+        Write-Host "[!] Scheduled task '$skipuacTaskName' not found."
         Write-Host "    Run simplewall.exe as administrator once and check"
         Write-Host "    'Skip User Account Control prompt warning' in Settings -> General."
         if (Get-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue) {
             Write-Host "[!] Autostart entry is present; remove it until the task is configured."
         }
-        throw "Scheduled task $taskName is not configured."
+        throw "Scheduled task $skipuacTaskName is not configured."
     }
     $actions = @($task.Actions)
-    if ($actions.Count -ne 1) { throw "Task $taskName has $($actions.Count) actions; expected 1." }
+    if ($actions.Count -ne 1) { throw "Task $skipuacTaskName has $($actions.Count) actions; expected 1." }
     $taskExe = ($actions[0].Execute -replace '^"|"$', '').Trim()
     if ($taskExe -ine $ExpectedExe) { throw "Task action path mismatch: '$taskExe' != '$ExpectedExe'." }
-    if ($task.Principal.RunLevel -ne 'Highest') { throw "Task $taskName is not set to highest run level." }
-    if ($task.Principal.LogonType -ne 'Interactive') { throw "Task $taskName has unexpected logon type." }
-    Write-Host "[OK] Scheduled task: $taskName (highest, interactive, action path matches)"
+    if ($task.Principal.RunLevel -ne 'Highest') { throw "Task $skipuacTaskName is not set to highest run level." }
+    if ($task.Principal.LogonType -ne 'Interactive') { throw "Task $skipuacTaskName has unexpected logon type." }
+    Write-Host "[OK] Scheduled task: $skipuacTaskName (highest, interactive, action path matches)"
 }
 
 if (-not $ExePath) {
@@ -83,16 +91,29 @@ if (-not $ExePath) {
 if (-not $ExePath) { throw 'Specify -ExePath with the full path to simplewall.exe.' }
 $exe = [IO.Path]::GetFullPath($ExePath.Trim('"'))
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "simplewall.exe not found: $exe" }
+if ($DelaySeconds -lt 0) { throw 'DelaySeconds must be greater than or equal to 0.' }
 
 if ($Rollback) {
-    if (Get-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue) {
-        Remove-ItemProperty -Path $runKey -Name $valueName -ErrorAction Stop
-        Write-Host "[OK] Removed autostart entry: $valueName"
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+        Write-Host "[OK] Removed scheduled task: $taskName"
     } else {
-        Write-Host "[OK] Autostart entry not present: $valueName"
+        Write-Host "[i] Scheduled task not present: $taskName"
     }
-    Write-Host '[i] The scheduled task belongs to simplewall; remove it by unchecking the option in settings.'
+    if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+    $data = '"{0}" -minimized' -f $exe
+    Set-ItemProperty -Path $runKey -Name $valueName -Value $data -Type String
+    $actual = (Get-ItemProperty -Path $runKey -Name $valueName).$valueName
+    if ($actual -ne $data) { throw 'Autostart entry verification failed.' }
+    Write-Host "[OK] Restored autostart entry: $valueName = $data"
+    Write-Host '[i] Alternatively check "Load on startup" in simplewall settings.'
     return
+}
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$caller = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $caller.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this script from an elevated (administrator) PowerShell.'
 }
 
 $folder = Split-Path -Parent $exe
@@ -105,11 +126,28 @@ Write-Host "[OK] Secure location: $exe"
 
 Test-SkipUacTask $exe
 
-if (-not (Test-Path $runKey)) { New-Item -Path $runKey -Force | Out-Null }
-$data = '"{0}" -minimized' -f $exe
-Set-ItemProperty -Path $runKey -Name $valueName -Value $data -Type String
-$actual = (Get-ItemProperty -Path $runKey -Name $valueName).$valueName
-if ($actual -ne $data) { throw 'Autostart entry verification failed.' }
-Write-Host "[OK] Autostart: $valueName = $data"
+$action = New-ScheduledTaskAction -Execute $exe -Argument '-minimized'
+$trigger = New-ScheduledTaskTrigger -AtLogOn
+$trigger.Delay = 'PT{0}S' -f $DelaySeconds
+$taskPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd -MultipleInstances IgnoreNew -StartWhenAvailable
 
-Write-Host 'Done. After reboot simplewall should start silently with admin rights.'
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $taskPrincipal -Settings $settings -Force | Out-Null
+Write-Host "[OK] Scheduled task: $taskName (at logon, +${DelaySeconds}s, highest, interactive)"
+
+if (Get-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue) {
+    Remove-ItemProperty -Path $runKey -Name $valueName -ErrorAction Stop
+    Write-Host "[OK] Removed autostart entry: $valueName"
+} else {
+    Write-Host "[i] Autostart entry not present: $valueName"
+}
+
+$task = Get-ScheduledTask -TaskName $taskName
+if ($task.Principal.RunLevel -ne 'Highest') { throw "Task $taskName is not set to highest run level." }
+if ($task.Principal.LogonType -ne 'Interactive') { throw "Task $taskName has unexpected logon type." }
+if ($DelaySeconds -gt 0) {
+    $registered_delay = @($task.Triggers)[0].Delay
+    if ("$registered_delay" -ine ('PT{0}S' -f $DelaySeconds)) { throw "Task $taskName delay not registered (got '$registered_delay')." }
+}
+
+Write-Host 'Done. After reboot simplewall starts silently with admin rights.'
