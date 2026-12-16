@@ -610,6 +610,13 @@ BOOLEAN _app_initinterfacestate (
 	if (!hwnd)
 		return FALSE;
 
+	// worker thread: the main thread may wait for this worker without pumping
+	// messages (e.g. during exit), so a blocking toolbar call here would
+	// deadlock. the state is already disabled by the queueing thread and
+	// restored via the posted WM_UPDATEINTERFACE when the apply finishes.
+	if (GetCurrentThreadId () != GetWindowThreadProcessId (hwnd, NULL))
+		return FALSE;
+
 	if (is_forced || _r_toolbar_isenabled (config.hrebar, IDC_TOOLBAR, IDM_TRAY_START))
 	{
 		_r_toolbar_enablebutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_START, FALSE);
@@ -630,6 +637,15 @@ VOID _app_restoreinterfacestate (
 {
 	if (!hwnd || !is_enabled)
 		return;
+
+	// worker thread: same hazard as _app_initinterfacestate; never block
+	// the ui thread, marshal the restore instead
+	if (GetCurrentThreadId () != GetWindowThreadProcessId (hwnd, NULL))
+	{
+		PostMessageW (hwnd, WM_UPDATEINTERFACE, (WPARAM)_r_dc_getwindowdpi (hwnd), 0);
+
+		return;
+	}
 
 	_r_toolbar_enablebutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_START, TRUE);
 	_r_toolbar_enablebutton (config.hrebar, IDC_TOOLBAR, IDM_REFRESH, TRUE);
