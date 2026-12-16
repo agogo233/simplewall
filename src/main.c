@@ -2441,7 +2441,7 @@ INT_PTR CALLBACK DlgProc (
 					if (!tab_context)
 						break;
 
-					_app_search_applyfilter (hwnd, tab_context->listview_id, config.search_string);
+					_app_search_applyfilternow (hwnd, tab_context->listview_id, config.search_string);
 
 					_app_listview_updateby_id (hwnd, tab_context->listview_id, PR_UPDATE_FORCE | PR_UPDATE_NORESIZE);
 

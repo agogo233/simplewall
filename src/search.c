@@ -686,6 +686,22 @@ VOID _app_search_cleanup (
 	_app_search_debounce_cancel ();
 }
 
+VOID _app_search_applyfilternow (
+	_In_ HWND hwnd,
+	_In_ INT listview_id,
+	_In_opt_ PR_STRING search_string
+)
+{
+	if (!((listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID))
+		return;
+
+	// single-shot application (e.g. tab switch): flush any pending
+	// debounced filter first, then apply this one synchronously
+	_app_search_debounce_flush ();
+
+	_app_search_applyfiltercallback (hwnd, listview_id, search_string);
+}
+
 VOID _app_search_createbufferedcontext (
 	_Inout_ PSEARCH_CONTEXT context,
 	_In_ HDC hdc,
