@@ -612,8 +612,9 @@ BOOLEAN _app_initinterfacestate (
 
 	// worker thread: the main thread may wait for this worker without pumping
 	// messages (e.g. during exit), so a blocking toolbar call here would
-	// deadlock. the state is already disabled by the queueing thread and
-	// restored via the posted WM_UPDATEINTERFACE when the apply finishes.
+	// deadlock. for the apply path the queueing thread already disabled the
+	// toolbar and the posted WM_UPDATEINTERFACE restores it; other paths just
+	// skip the transient toggle.
 	if (GetCurrentThreadId () != GetWindowThreadProcessId (hwnd, NULL))
 		return FALSE;
 
