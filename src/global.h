@@ -13,7 +13,11 @@
 #define TRAY_ENSURE_TIMEOUT 2000
 #define TRAY_ENSURE_MAX_RETRIES 10
 
-#pragma warning(disable: 4090 4244 4047 4013)
+// 4244/4013 remain suppressed: a batch of legacy integer-truncation and
+// implicit-declaration sites exist across the codebase. 4047/4090 are
+// enabled because they catch argument-order and const-qualifier mistakes
+// (e.g. an HRESULT passed where a string pointer is expected).
+#pragma warning(disable: 4244 4013)
 
 #if !defined(IN6_IS_ADDR_ULA)
 #define IN6_IS_ADDR_ULA(a) \

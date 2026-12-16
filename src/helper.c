@@ -1256,7 +1256,7 @@ BOOLEAN _app_parsenetworkstring (
 	}
 	else
 	{
-		_r_str_copystring (rule_string, RTL_NUMBER_OF (rule_string), network_string);
+		_r_str_copystring (rule_string, RTL_NUMBER_OF (rule_string), (PR_STRINGREF)network_string);
 
 		status = ParseNetworkString (rule_string, types, &ni, &port, &prefix_length);
 
@@ -1347,7 +1347,7 @@ BOOLEAN _app_preparserulestring (
 	BOOLEAN is_valid;
 	ULONG status;
 
-	length = _r_str_getlength2 (rule);
+	length = _r_str_getlength2 ((PR_STRINGREF)rule);
 
 	for (ULONG_PTR i = 0; i < length; i++)
 	{
@@ -1370,7 +1370,7 @@ BOOLEAN _app_preparserulestring (
 	}
 
 	// parse rule range
-	address->is_range = _r_str_splitatchar (rule, DIVIDER_RULE_RANGE, &range_start_part, &range_end_part);
+	address->is_range = _r_str_splitatchar ((PR_STRINGREF)rule, DIVIDER_RULE_RANGE, &range_start_part, &range_end_part);
 
 	// extract start and end position of rule
 	if (address->is_range)
@@ -1430,7 +1430,7 @@ BOOLEAN _app_preparserulestring (
 	}
 	else
 	{
-		_r_str_copystring (rule_string, RTL_NUMBER_OF (rule_string), rule);
+		_r_str_copystring (rule_string, RTL_NUMBER_OF (rule_string), (PR_STRINGREF)rule);
 
 		status = ParseNetworkString (rule_string, types, NULL, NULL, NULL);
 
@@ -1471,31 +1471,40 @@ BOOLEAN _app_parserulestring (
 		if (address->is_range)
 		{
 			// ...port range
+			ULONG value_low, value_high;
+
 			_r_obj_initializestringref (&sr, address->range_start);
 
-			address->range.valueLow.type = FWP_UINT16;
-			address->range.valueLow.uint16 = (UINT16)_r_str_toulong (&sr);
+			value_low = _r_str_toulong (&sr);
 
 			_r_obj_initializestringref (&sr, address->range_end);
 
+			value_high = _r_str_toulong (&sr);
+
+			// validate before truncation, out-of-range input would otherwise wrap around (99999 -> 34463)
+			if (value_low < 1 || value_low > 65535 || value_high < 1 || value_high > 65535)
+				return FALSE;
+
+			if (value_low >= value_high)
+				return FALSE;
+
+			address->range.valueLow.type = FWP_UINT16;
+			address->range.valueLow.uint16 = (UINT16)value_low;
+
 			address->range.valueHigh.type = FWP_UINT16;
-			address->range.valueHigh.uint16 = (UINT16)_r_str_toulong (&sr);
-
-			if (address->range.valueLow.uint16 < 1 || address->range.valueHigh.uint16 > 65535)
-				return FALSE;
-
-			if (address->range.valueLow.uint16 >= address->range.valueHigh.uint16)
-				return FALSE;
+			address->range.valueHigh.uint16 = (UINT16)value_high;
 
 			return TRUE;
 		}
 		else
 		{
 			// ...port
-			address->port = (UINT16)_r_str_toulong (rule);
+			ULONG value = _r_str_toulong ((PR_STRINGREF)rule);
 
-			if (address->port < 1 || address->port > 65535)
+			if (value < 1 || value > 65535)
 				return FALSE;
+
+			address->port = (UINT16)value;
 
 			return TRUE;
 		}
@@ -1640,13 +1649,42 @@ VOID _app_fileloggingenable ()
 	}
 }
 
+// snapshot of app entries whose on-disk binary changed between the file
+// monitor scan and the deferred exclusive write phase. the list holds its
+// own references so entries stay valid even if a concurrent profile reload
+// or the netevent collector frees them meanwhile
+typedef struct _MONITOR_CHANGEDAPP
+{
+	PITEM_APP ptr_app;
+	PR_STRING hash;
+} MONITOR_CHANGEDAPP, *PMONITOR_CHANGEDAPP;
+
+static VOID NTAPI _monitor_changedapp_cleanup (
+	_In_ PVOID data
+)
+{
+	PMONITOR_CHANGEDAPP item = (PMONITOR_CHANGEDAPP)data;
+
+	if (item)
+	{
+		if (item->hash)
+			_r_obj_dereference (item->hash);
+
+		_r_obj_dereference (item->ptr_app);
+
+		_r_mem_free (item);
+	}
+}
+
 VOID NTAPI _app_timercallback (
 	_In_opt_ PVOID context
 )
 {
 	PITEM_APP ptr_app = NULL;
 	PR_STRING string;
-	ULONG_PTR enum_key;
+	PR_LIST updates = NULL;
+	PMONITOR_CHANGEDAPP item;
+	ULONG_PTR enum_key, update_idx;
 	NTSTATUS status;
 
 	while (TRUE)
@@ -1666,13 +1704,34 @@ VOID NTAPI _app_timercallback (
 			{
 				if (!_r_str_isequal (&ptr_app->hash->sr, &string->sr, TRUE))
 				{
-					_r_obj_movereference ((PVOID_PTR)&ptr_app->hash, string);
+					// the write is not atomic and would race other shared readers, collect the
+					// changed entries and defer the actual update to the exclusive phase below
+					item = (PMONITOR_CHANGEDAPP)_r_mem_allocatesafe (sizeof (MONITOR_CHANGEDAPP));
 
-					_app_setappinfo (ptr_app, INFO_DISABLE, NULL);
+					if (item)
+					{
+						item->ptr_app = (PITEM_APP)_r_obj_reference (ptr_app);
+						item->hash = string;
+
+						if (!updates)
+							updates = _r_obj_createlist (0x02, _monitor_changedapp_cleanup);
+
+						_r_obj_addlistitem (updates, item);
+
+						string = NULL;
+					}
+					else
+					{
+						_r_obj_dereference (string);
+
+						string = NULL;
+					}
 				}
 				else
 				{
 					_r_obj_dereference (string);
+
+					string = NULL;
 				}
 			}
 
@@ -1681,6 +1740,38 @@ VOID NTAPI _app_timercallback (
 		}
 
 		_r_queuedlock_releaseshared (&lock_apps);
+
+		if (updates)
+		{
+			for (update_idx = 0; update_idx < _r_obj_getlistsize (updates); update_idx++)
+			{
+				item = (PMONITOR_CHANGEDAPP)_r_obj_getlistitem (updates, update_idx);
+
+				// minimal write window: shared readers may not observe a torn hash while
+				// is_enabled flips, so both fields are updated under the exclusive lock
+				_r_queuedlock_acquireexclusive (&lock_apps);
+
+				_r_obj_movereference ((PVOID_PTR)&item->ptr_app->hash, item->hash);
+
+				item->hash = NULL;
+
+				item->ptr_app->is_enabled = FALSE;
+
+				_r_queuedlock_releaseexclusive (&lock_apps);
+
+				// the heavy work of _app_setappinfo (INFO_DISABLE) is done outside the lock,
+				// same discipline as _app_timer_reset
+				_wfp_destroyfilters_array (_wfp_getenginehandle (), item->ptr_app->guids, DBG_ARG);
+
+				_app_listview_updateitemby_param (_r_app_gethwnd (), item->ptr_app->app_hash, TRUE);
+			}
+
+			_r_obj_dereference (updates);
+
+			// the outer loop re-enters the shared scan, reset so a fresh work list
+			// is created on the next cycle instead of using the freed one
+			updates = NULL;
+		}
 
 		if (hmonitor_stop_event && _r_sys_waitforsingleobject (hmonitor_stop_event, _r_calc_minutes2milliseconds (10)) == STATUS_WAIT_0)
 			break;

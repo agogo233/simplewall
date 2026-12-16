@@ -274,7 +274,7 @@ CleanupExit:
 		ITaskService_Release (task_service);
 
 	if (hwnd && FAILED (status))
-		_r_show_errormessage (hwnd, L"Could not configure autostart task!", status, NULL, ET_WINDOWS);
+		_r_show_errormessage (hwnd, L"Could not configure autostart task!", NULL, status, ET_WINDOWS);
 
 	return status;
 }

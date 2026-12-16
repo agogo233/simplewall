@@ -170,6 +170,9 @@ _To specify more than one ip, port and/or host, use semicolon._
 #### Q: Are internet connections blocked when simplewall is not running?
 A: Yes. Installed filters are working even if simplewall is terminated.
 
+#### Q: Is network traffic blocked at boot time, before simplewall has started?
+A: Inbound connections are blocked from system startup by boot-time filters. Outbound connections are not, however, blocked during this period: there is a short window between boot and the moment the Base Filtering Engine service starts and simplewall installs its filters.
+
 #### Q: What apps are blocked in default configuration?
 A: By default, simplewall blocks **all** applications. You do not need to create custom rules to block specific applications.
 

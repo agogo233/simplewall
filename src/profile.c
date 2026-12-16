@@ -1747,7 +1747,7 @@ BOOLEAN _app_isrulesupportedbyos (
 		}
 	}
 
-	return (_r_str_versioncompare (&current_version->sr, os_version) != INT_ERROR);
+	return (_r_str_versioncompare (&current_version->sr, (PR_STRINGREF)os_version) != INT_ERROR);
 }
 
 VOID _app_profile_initialize ()
