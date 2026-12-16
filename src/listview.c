@@ -232,7 +232,7 @@ VOID _app_listview_queueredraw (
 
 	index = listview_id - IDC_APPS_PROFILE;
 
-	if (index < 0 || index > (IDC_RULES_CUSTOM - IDC_APPS_PROFILE))
+	if (index < 0 || index > (IDC_LOG - IDC_APPS_PROFILE))
 		return;
 
 	_InterlockedOr (&listview_redraw_mask, (1 << index));
@@ -248,7 +248,7 @@ VOID _app_listview_flushredraw (
 
 	mask = _InterlockedExchange (&listview_redraw_mask, 0);
 
-	for (INT i = IDC_APPS_PROFILE; i <= IDC_RULES_CUSTOM; i++)
+	for (INT i = IDC_APPS_PROFILE; i <= IDC_LOG; i++)
 	{
 		if (mask & 1)
 			_r_listview_redraw (hwnd, i);
@@ -449,7 +449,12 @@ VOID _app_listview_selectall (
 	for (INT i = 0; i < item_count; i++)
 	{
 		if (_app_listview_isitemhiddenbyid (hwnd, listview_id, i))
+		{
+			// a search-hidden item must not stay selected from an earlier state
+			_r_listview_setitemstate (hwnd, listview_id, i, 0, LVIS_SELECTED);
+
 			continue;
+		}
 
 		_r_listview_setitemstate (hwnd, listview_id, i, LVIS_SELECTED, LVIS_SELECTED);
 	}
