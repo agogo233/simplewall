@@ -140,7 +140,9 @@ VOID _app_search_applyfilter (
 	_In_opt_ PR_STRING search_string
 );
 
-VOID _app_search_cleanup ();
+VOID _app_search_cleanup (
+	_In_opt_ HWND hwnd
+);
 
 VOID _app_search_restorefocus (
 	_In_ PSEARCH_CONTEXT context

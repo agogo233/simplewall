@@ -839,7 +839,7 @@ INT_PTR CALLBACK EditorPagesProc (
 
 		case WM_DESTROY:
 		{
-			_app_search_cleanup ();
+			_app_search_cleanup (hwnd);
 
 			// apps
 			if (GetDlgItem (hwnd, IDC_RULE_APPS_ID))
@@ -1533,7 +1533,7 @@ INT_PTR CALLBACK EditorProc (
 
 		case WM_DESTROY:
 		{
-			_app_search_cleanup ();
+			_app_search_cleanup (hwnd);
 
 			_r_window_saveposition (hwnd, L"editor");
 

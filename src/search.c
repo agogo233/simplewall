@@ -584,20 +584,19 @@ CleanupExit:
 	return is_changed;
 }
 
-static VOID CALLBACK _app_search_debounce_proc (
-	_In_ HWND hwnd,
-	_In_ UINT msg,
-	_In_ UINT_PTR event_id,
-	_In_ DWORD elapsed
-)
+// applies the pending debounced filter right away instead of dropping it
+static VOID _app_search_debounce_flush ()
 {
 	PR_STRING string;
+	HWND hwnd;
 	INT listview_id;
 
-	KillTimer (hwnd, event_id);
+	hwnd = search_debounce.hwnd;
 
-	if (search_debounce.hwnd != hwnd)
-		return; // stale timer from another window
+	if (!hwnd)
+		return;
+
+	KillTimer (hwnd, SEARCH_TIMER_ID);
 
 	string = search_debounce.string;
 	listview_id = search_debounce.listview_id;
@@ -606,10 +605,37 @@ static VOID CALLBACK _app_search_debounce_proc (
 	search_debounce.listview_id = 0;
 	search_debounce.string = NULL;
 
-	_app_search_applyfiltercallback (hwnd, listview_id, string);
+	if (IsWindow (hwnd))
+		_app_search_applyfiltercallback (hwnd, listview_id, string);
 
 	if (string)
 		_r_obj_dereference (string);
+}
+
+static VOID _app_search_debounce_cancel ()
+{
+	if (search_debounce.hwnd)
+		KillTimer (search_debounce.hwnd, SEARCH_TIMER_ID);
+
+	_r_obj_clearreference ((PVOID_PTR)&search_debounce.string);
+
+	search_debounce.hwnd = NULL;
+	search_debounce.listview_id = 0;
+}
+
+static VOID CALLBACK _app_search_debounce_proc (
+	_In_ HWND hwnd,
+	_In_ UINT msg,
+	_In_ UINT_PTR event_id,
+	_In_ DWORD elapsed
+)
+{
+	KillTimer (hwnd, event_id);
+
+	if (search_debounce.hwnd != hwnd)
+		return; // stale timer from another window
+
+	_app_search_debounce_flush ();
 }
 
 VOID _app_search_applyfilter (
@@ -621,9 +647,14 @@ VOID _app_search_applyfilter (
 	if (!((listview_id >= IDC_APPS_PROFILE && listview_id <= IDC_LOG) || listview_id == IDC_RULE_APPS_ID || listview_id == IDC_APP_RULES_ID))
 		return;
 
-	// cancel pending request on another window (if any)
+	// flush the pending request on another window (if any) instead of dropping it
 	if (search_debounce.hwnd && search_debounce.hwnd != hwnd)
-		KillTimer (search_debounce.hwnd, SEARCH_TIMER_ID);
+	{
+		if (IsWindow (search_debounce.hwnd))
+			_app_search_debounce_flush ();
+		else
+			_app_search_debounce_cancel ();
+	}
 
 	KillTimer (hwnd, SEARCH_TIMER_ID);
 
@@ -639,15 +670,20 @@ VOID _app_search_applyfilter (
 	_r_sys_settimer (hwnd, SEARCH_TIMER_ID, SEARCH_DEBOUNCE_TIMEOUT, &_app_search_debounce_proc);
 }
 
-VOID _app_search_cleanup ()
+VOID _app_search_cleanup (
+	_In_opt_ HWND hwnd
+)
 {
-	if (search_debounce.hwnd)
-		KillTimer (search_debounce.hwnd, SEARCH_TIMER_ID);
+	// a pending filter owned by another (still alive) window is applied
+	// immediately instead of being silently dropped
+	if (search_debounce.hwnd && search_debounce.hwnd != hwnd && IsWindow (search_debounce.hwnd))
+	{
+		_app_search_debounce_flush ();
 
-	_r_obj_clearreference ((PVOID_PTR)&search_debounce.string);
+		return;
+	}
 
-	search_debounce.hwnd = NULL;
-	search_debounce.listview_id = 0;
+	_app_search_debounce_cancel ();
 }
 
 VOID _app_search_createbufferedcontext (
