@@ -1416,7 +1416,7 @@ PR_STRING _app_appexpandrules (
 
 	_r_obj_initializestringbuilder (&sb, 0);
 
-	_r_obj_initializestringref (&delimeter_sr, delimeter);
+	_r_obj_initializestringref (&delimeter_sr, (LPWSTR)delimeter);
 
 	_r_queuedlock_acquireshared (&lock_rules);
 
@@ -1465,7 +1465,7 @@ PR_STRING _app_rulesexpandapps (
 
 	_r_obj_initializestringbuilder (&sb, 0);
 
-	_r_obj_initializestringref (&delimeter_sr, delimeter);
+	_r_obj_initializestringref (&delimeter_sr, (LPWSTR)delimeter);
 
 	if (is_fordisplay)
 	{

@@ -219,7 +219,7 @@ PR_STRING _wfp_getlayername (
 			return _r_obj_createstring2 (&layer_names[i]);
 	}
 
-	_r_str_fromguid (layer_guid, TRUE, &string);
+	_r_str_fromguid ((LPGUID)layer_guid, TRUE, &string);
 
 	return string;
 }
@@ -462,7 +462,7 @@ VOID _wfp_uninitialize (
 
 				if (status != ERROR_SUCCESS && status != FWP_E_CALLOUT_NOT_FOUND)
 				{
-					_r_str_fromguid (guid, TRUE, &string);
+					_r_str_fromguid ((LPGUID)guid, TRUE, &string);
 
 					_r_log (LOG_LEVEL_ERROR, &GUID_TrayIcon, L"FwpmCalloutDeleteByKey0", _r_obj_getstringordefault (string, L"<unknown callout>"), status);
 
@@ -674,7 +674,7 @@ BOOLEAN _wfp_deletefilter (
 
 	if (status != ERROR_SUCCESS && status != FWP_E_FILTER_NOT_FOUND)
 	{
-		_r_str_fromguid (filter_id, TRUE, &string);
+		_r_str_fromguid ((LPGUID)filter_id, TRUE, &string);
 
 		_r_log_v (LOG_LEVEL_ERROR, &GUID_TrayIcon, L"FwpmFilterDeleteByKey0", status, L"%s:%d (%s)", DBG_ARG_VAR, _r_obj_getstringordefault (string, L"<unknown filter>"));
 

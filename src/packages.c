@@ -398,7 +398,7 @@ VOID _app_package_getpackageslist (
 	NTSTATUS status;
 
 	// query packages by name
-	status = _r_reg_openkey (HKEY_CURRENT_USER, reg_byname, 0, KEY_READ, &hkey);
+	status = _r_reg_openkey (HKEY_CURRENT_USER, (LPWSTR)reg_byname, 0, KEY_READ, &hkey);
 
 	if (!NT_SUCCESS (status))
 	{
@@ -425,7 +425,7 @@ VOID _app_package_getpackageslist (
 	}
 
 	// query packages by sid
-	status = _r_reg_openkey (HKEY_CURRENT_USER, reg_bysid, 0, KEY_READ, &hkey);
+	status = _r_reg_openkey (HKEY_CURRENT_USER, (LPWSTR)reg_bysid, 0, KEY_READ, &hkey);
 
 	if (!NT_SUCCESS (status))
 	{
