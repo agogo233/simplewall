@@ -140,6 +140,28 @@ VOID _app_getfilesignatureinfo (
 	_In_ HANDLE hfile
 );
 
+VOID _app_verifysignatureinfo (
+	_Inout_ PITEM_APP_INFO ptr_app_info,
+	_In_ HANDLE hfile
+);
+
+VOID _app_cachefilesignature (
+	_In_ ULONG app_hash,
+	_In_ PR_STRING path,
+	_In_ ENUM_TYPE_DATA type,
+	_In_ INT listview_id,
+	_Inout_opt_ PR_STRING signature_info,
+	_In_ LONG64 file_size,
+	_In_ LONG64 file_mtime
+);
+
+BOOLEAN _app_getfilesignaturecache (
+	_In_ ULONG app_hash,
+	_Out_opt_ PR_STRING_PTR out_signature,
+	_Out_opt_ PLONG64 out_size,
+	_Out_opt_ PLONG64 out_mtime
+);
+
 VOID _app_getfileversioninfo (
 	_Inout_ PITEM_APP_INFO ptr_app_info
 );

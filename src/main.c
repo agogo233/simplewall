@@ -1872,7 +1872,7 @@ VOID _app_initialize_once ()
 	_r_sys_setprocessenvironment (NtCurrentProcess (), &environment);
 
 	// initialize workqueue
-	_r_sys_setenvironment (&environment, THREAD_PRIORITY_ABOVE_NORMAL, IoPriorityHigh, MEMORY_PRIORITY_NORMAL);
+	_r_sys_setenvironment (&environment, THREAD_PRIORITY_BELOW_NORMAL, IoPriorityNormal, MEMORY_PRIORITY_NORMAL);
 
 	_r_workqueue_initialize (&file_queue, 12, &environment, L"FilesQueue");
 	_r_workqueue_initialize (&resolve_notify_queue, 2, &environment, L"NotificationQueue");

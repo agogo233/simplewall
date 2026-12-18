@@ -978,6 +978,8 @@ VOID _app_getfilesignatureinfo (
 	LONG status;
 
 	// clean value
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
 	__try
 	{
 		if (ptr_app_info->signature_info)
@@ -987,6 +989,8 @@ VOID _app_getfilesignatureinfo (
 	{
 		NOTHING;
 	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
 
 	file_info.cbStruct = sizeof (WINTRUST_FILE_INFO);
 	file_info.pcwszFilePath = ptr_app_info->path->buffer;
@@ -1002,6 +1006,8 @@ VOID _app_getfilesignatureinfo (
 			_app_verifyfilefromcatalog (hfile, ptr_app_info->path->buffer, BCRYPT_SHA1_ALGORITHM, &string);
 	}
 
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
 	__try
 	{
 		_r_obj_movereference ((PVOID_PTR)&ptr_app_info->signature_info, string);
@@ -1010,6 +1016,156 @@ VOID _app_getfilesignatureinfo (
 	{
 		NOTHING;
 	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+}
+
+// verifies the signature of the opened binary unless the persisted cache is
+// still valid; the cache keys (size/write-time) are refreshed after each
+// full verification so subsequent queries (and next launches) skip the read
+VOID _app_verifysignatureinfo (
+	_Inout_ PITEM_APP_INFO ptr_app_info,
+	_In_ HANDLE hfile
+)
+{
+	FILETIME write_time = {0};
+	LONG64 file_mtime = 0, file_size = 0;
+	BOOLEAN is_validmetadata, is_cachevalid = FALSE;
+
+	is_validmetadata = NT_SUCCESS (_r_fs_getsize2 (NULL, hfile, &file_size)) &&
+		NT_SUCCESS (_r_fs_gettimestamp (hfile, NULL, NULL, &write_time));
+
+	if (is_validmetadata)
+	{
+		file_mtime = ((LONG64)write_time.dwHighDateTime << 32) | write_time.dwLowDateTime;
+
+		// reuse the cached signature while the on-disk binary is unchanged
+		_r_queuedlock_acquireshared (&lock_cache_information);
+
+		is_cachevalid = ptr_app_info->is_signature_cached &&
+			ptr_app_info->sig_file_size == file_size &&
+			ptr_app_info->sig_file_mtime == file_mtime;
+
+		_r_queuedlock_releaseshared (&lock_cache_information);
+
+		if (is_cachevalid)
+			return;
+	}
+
+	_app_getfilesignatureinfo (ptr_app_info, hfile);
+
+	if (is_validmetadata)
+	{
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		ptr_app_info->sig_file_size = file_size;
+		ptr_app_info->sig_file_mtime = file_mtime;
+		ptr_app_info->is_signature_cached = TRUE;
+
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+	}
+}
+
+// registers a signature restored from the profile into the information cache;
+// takes over the reference of signature_info (may be NULL for unsigned files)
+VOID _app_cachefilesignature (
+	_In_ ULONG app_hash,
+	_In_ PR_STRING path,
+	_In_ ENUM_TYPE_DATA type,
+	_In_ INT listview_id,
+	_Inout_opt_ PR_STRING signature_info,
+	_In_ LONG64 file_size,
+	_In_ LONG64 file_mtime
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+
+	if (_r_obj_isstringempty (path))
+	{
+		// cannot register a cache entry without a valid path
+		if (signature_info)
+			_r_obj_dereference (signature_info);
+
+		return;
+	}
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	ptr_app_info = (PITEM_APP_INFO)_r_obj_findhashtablepointer (cache_information, app_hash);
+
+	if (ptr_app_info)
+	{
+		// refresh in place (a worker may have created the entry meanwhile)
+		_r_obj_movereference ((PVOID_PTR)&ptr_app_info->signature_info, signature_info);
+
+		ptr_app_info->sig_file_size = file_size;
+		ptr_app_info->sig_file_mtime = file_mtime;
+		ptr_app_info->is_signature_cached = TRUE;
+
+		_r_obj_dereference (ptr_app_info);
+	}
+	else
+	{
+		ptr_app_info = (PITEM_APP_INFO)_r_obj_allocate (sizeof (ITEM_APP_INFO), &_app_dereferenceappinfo);
+
+		ptr_app_info->path = _r_obj_reference (path);
+		ptr_app_info->app_hash = app_hash;
+		ptr_app_info->type = type;
+		ptr_app_info->listview_id = listview_id;
+
+		ptr_app_info->signature_info = signature_info;
+
+		ptr_app_info->sig_file_size = file_size;
+		ptr_app_info->sig_file_mtime = file_mtime;
+		ptr_app_info->is_signature_cached = TRUE;
+
+		_r_obj_addhashtablepointer (cache_information, app_hash, ptr_app_info);
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+}
+
+// atomically reads the persisted signature cache fields; the returned string
+// is referenced and must be dereferenced by the caller
+BOOLEAN _app_getfilesignaturecache (
+	_In_ ULONG app_hash,
+	_Out_opt_ PR_STRING_PTR out_signature,
+	_Out_opt_ PLONG64 out_size,
+	_Out_opt_ PLONG64 out_mtime
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+	BOOLEAN is_cached = FALSE;
+
+	if (out_signature)
+		*out_signature = NULL;
+
+	_r_queuedlock_acquireshared (&lock_cache_information);
+
+	ptr_app_info = (PITEM_APP_INFO)_r_obj_findhashtablepointer (cache_information, app_hash);
+
+	if (ptr_app_info)
+	{
+		if (ptr_app_info->is_signature_cached && ptr_app_info->sig_file_size != 0 && ptr_app_info->sig_file_mtime != 0)
+		{
+			if (out_signature && ptr_app_info->signature_info)
+				*out_signature = _r_obj_reference (ptr_app_info->signature_info);
+
+			if (out_size)
+				*out_size = ptr_app_info->sig_file_size;
+
+			if (out_mtime)
+				*out_mtime = ptr_app_info->sig_file_mtime;
+
+			is_cached = TRUE;
+		}
+
+		_r_obj_dereference (ptr_app_info);
+	}
+
+	_r_queuedlock_releaseshared (&lock_cache_information);
+
+	return is_cached;
 }
 
 VOID _app_getfileversioninfo (
@@ -1656,7 +1812,9 @@ VOID _app_fileloggingenable ()
 typedef struct _MONITOR_CHANGEDAPP
 {
 	PITEM_APP ptr_app;
-	PR_STRING hash;
+	PR_STRING hash; // NULL = only refresh the size/mtime baseline (content unchanged)
+	LONG64 file_size;
+	LONG64 file_mtime;
 } MONITOR_CHANGEDAPP, *PMONITOR_CHANGEDAPP;
 
 static VOID NTAPI _monitor_changedapp_cleanup (
@@ -1684,7 +1842,11 @@ VOID NTAPI _app_timercallback (
 	PR_STRING string;
 	PR_LIST updates = NULL;
 	PMONITOR_CHANGEDAPP item;
+	HANDLE hfile;
+	FILETIME write_time = {0};
+	LONG64 file_size = 0, file_mtime = 0;
 	ULONG_PTR enum_key, update_idx;
+	BOOLEAN is_disabled;
 	NTSTATUS status;
 
 	while (TRUE)
@@ -1698,41 +1860,65 @@ VOID NTAPI _app_timercallback (
 			if (!ptr_app->hash || !_app_isappvalidbinary (ptr_app->real_path) || !_app_isappused (ptr_app))
 				continue;
 
-			status = _r_crypt_getfilehash (BCRYPT_SHA256_ALGORITHM, &ptr_app->real_path->sr, NULL, &string);
+			// probe file size/write-time first; the expensive full hash runs only
+			// when the binary actually changed or the baseline is not established
+			status = _r_fs_openfile (&ptr_app->real_path->sr, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE | FILE_SHARE_WRITE, 0, FALSE, &hfile);
+
+			if (!NT_SUCCESS (status))
+				continue;
+
+			status = _r_fs_getsize2 (NULL, hfile, &file_size);
 
 			if (NT_SUCCESS (status))
+				status = _r_fs_gettimestamp (hfile, NULL, NULL, &write_time);
+
+			NtClose (hfile);
+
+			if (!NT_SUCCESS (status))
+				continue;
+
+			file_mtime = ((LONG64)write_time.dwHighDateTime << 32) | write_time.dwLowDateTime;
+
+			// baseline matches: the binary is untouched since the last scan
+			if (ptr_app->monitor_file_size == file_size && ptr_app->monitor_file_mtime == file_mtime)
+				continue;
+
+			status = _r_crypt_getfilehash (BCRYPT_SHA256_ALGORITHM, &ptr_app->real_path->sr, NULL, &string);
+
+			if (!NT_SUCCESS (status))
+				continue; // keep the old baseline and retry on the next scan
+
+			// the write is not atomic and would race other shared readers, collect the
+			// changed entries and defer the actual update to the exclusive phase below
+			item = (PMONITOR_CHANGEDAPP)_r_mem_allocatesafe (sizeof (MONITOR_CHANGEDAPP));
+
+			if (item)
 			{
-				if (!_r_str_isequal (&ptr_app->hash->sr, &string->sr, TRUE))
+				item->ptr_app = (PITEM_APP)_r_obj_reference (ptr_app);
+				item->file_size = file_size;
+				item->file_mtime = file_mtime;
+
+				if (_r_str_isequal (&ptr_app->hash->sr, &string->sr, TRUE))
 				{
-					// the write is not atomic and would race other shared readers, collect the
-					// changed entries and defer the actual update to the exclusive phase below
-					item = (PMONITOR_CHANGEDAPP)_r_mem_allocatesafe (sizeof (MONITOR_CHANGEDAPP));
+					// metadata changed but the content is identical (rewritten in place),
+					// refresh the baseline without disabling anything
+					_r_obj_dereference (string);
 
-					if (item)
-					{
-						item->ptr_app = (PITEM_APP)_r_obj_reference (ptr_app);
-						item->hash = string;
-
-						if (!updates)
-							updates = _r_obj_createlist (0x02, _monitor_changedapp_cleanup);
-
-						_r_obj_addlistitem (updates, item);
-
-						string = NULL;
-					}
-					else
-					{
-						_r_obj_dereference (string);
-
-						string = NULL;
-					}
+					item->hash = NULL;
 				}
 				else
 				{
-					_r_obj_dereference (string);
-
-					string = NULL;
+					item->hash = string;
 				}
+
+				if (!updates)
+					updates = _r_obj_createlist (0x02, _monitor_changedapp_cleanup);
+
+				_r_obj_addlistitem (updates, item);
+			}
+			else
+			{
+				_r_obj_dereference (string);
 			}
 
 			if (hmonitor_stop_event && _r_sys_waitforsingleobject (hmonitor_stop_event, 0) == STATUS_WAIT_0)
@@ -1748,22 +1934,35 @@ VOID NTAPI _app_timercallback (
 				item = (PMONITOR_CHANGEDAPP)_r_obj_getlistitem (updates, update_idx);
 
 				// minimal write window: shared readers may not observe a torn hash while
-				// is_enabled flips, so both fields are updated under the exclusive lock
+				// is_enabled flips, so the fields are updated under the exclusive lock
 				_r_queuedlock_acquireexclusive (&lock_apps);
 
-				_r_obj_movereference ((PVOID_PTR)&item->ptr_app->hash, item->hash);
+				item->ptr_app->monitor_file_size = item->file_size;
+				item->ptr_app->monitor_file_mtime = item->file_mtime;
 
-				item->hash = NULL;
+				is_disabled = FALSE;
 
-				item->ptr_app->is_enabled = FALSE;
+				if (item->hash)
+				{
+					_r_obj_movereference ((PVOID_PTR)&item->ptr_app->hash, item->hash);
+
+					item->hash = NULL;
+
+					item->ptr_app->is_enabled = FALSE;
+
+					is_disabled = TRUE;
+				}
 
 				_r_queuedlock_releaseexclusive (&lock_apps);
 
 				// the heavy work of _app_setappinfo (INFO_DISABLE) is done outside the lock,
 				// same discipline as _app_timer_reset
-				_wfp_destroyfilters_array (_wfp_getenginehandle (), item->ptr_app->guids, DBG_ARG);
+				if (is_disabled)
+				{
+					_wfp_destroyfilters_array (_wfp_getenginehandle (), item->ptr_app->guids, DBG_ARG);
 
-				_app_listview_updateitemby_param (_r_app_gethwnd (), item->ptr_app->app_hash, TRUE);
+					_app_listview_updateitemby_param (_r_app_gethwnd (), item->ptr_app->app_hash, TRUE);
+				}
 			}
 
 			_r_obj_dereference (updates);
@@ -1818,7 +2017,16 @@ VOID _app_getfileinformation (
 	// check for binary path is valid
 	if (_app_isappvalidbinary (path))
 	{
-		_r_workqueue_queueitem (&file_queue, &_app_queue_fileinformation, ptr_app_info);
+		// single in-flight item per app: the worker resets is_queued on every
+		// exit path, so a failed lookup is eligible to be queued again later
+		if (_InterlockedCompareExchange (&ptr_app_info->is_queued, 1, 0) == 0)
+		{
+			_r_workqueue_queueitem (&file_queue, &_app_queue_fileinformation, ptr_app_info);
+		}
+		else
+		{
+			_r_obj_dereference (ptr_app_info);
+		}
 	}
 	else
 	{
@@ -1858,6 +2066,8 @@ VOID NTAPI _app_queue_fileinformation (
 
 	if (ptr_app_info->is_loaded)
 	{
+		_InterlockedExchange (&ptr_app_info->is_queued, 0);
+
 		_r_obj_dereference (ptr_app_info);
 		return;
 	}
@@ -1871,6 +2081,8 @@ VOID NTAPI _app_queue_fileinformation (
 		if (status != STATUS_OBJECT_NAME_NOT_FOUND && status != STATUS_OBJECT_PATH_NOT_FOUND && status != STATUS_ACCESS_DENIED)
 			_r_log (LOG_LEVEL_ERROR, NULL, L"_r_fs_openfile", ptr_app_info->path->buffer, status);
 
+		_InterlockedExchange (&ptr_app_info->is_queued, 0); // allow a later retry
+
 		_r_obj_dereference (ptr_app_info);
 		return;
 	}
@@ -1880,7 +2092,7 @@ VOID NTAPI _app_queue_fileinformation (
 
 	// query certificate information
 	if (_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
-		_app_getfilesignatureinfo (ptr_app_info, hfile);
+		_app_verifysignatureinfo (ptr_app_info, hfile);
 
 	// query version info
 	_app_getfileversioninfo (ptr_app_info);
@@ -1894,6 +2106,8 @@ VOID NTAPI _app_queue_fileinformation (
 		_app_listview_queueredraw (hwnd, ptr_app_info->listview_id);
 
 	ptr_app_info->is_loaded = TRUE;
+
+	_InterlockedExchange (&ptr_app_info->is_queued, 0);
 
 	_r_obj_dereference (ptr_app_info);
 
@@ -1939,7 +2153,7 @@ VOID NTAPI _app_queue_notifyinformation (
 
 				if (NT_SUCCESS (status))
 				{
-					_app_getfilesignatureinfo (ptr_app_info, hfile);
+					_app_verifysignatureinfo (ptr_app_info, hfile);
 
 					NtClose (hfile);
 				}

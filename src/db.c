@@ -214,9 +214,10 @@ VOID _app_db_parse_app (
 	_Inout_ PDB_INFORMATION db_info
 )
 {
-	PR_STRING path, string;
+	PR_STRING path, sig_string, string;
 	PITEM_APP ptr_app;
 	LONG64 timer, timestamp;
+	LONG64 sig_mtime, sig_size;
 	NTSTATUS status;
 
 	path = _r_xml_getattribute_string (&db_info->xml_library, L"path");
@@ -268,6 +269,34 @@ VOID _app_db_parse_app (
 					else
 					{
 						_r_obj_dereference (string);
+					}
+				}
+
+				// restore the persisted signature cache (size/write-time keyed);
+				// sig may be absent for an unsigned file, the keys alone still
+				// prove a previous verification
+				if (_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+				{
+					sig_string = _r_xml_getattribute_string (&db_info->xml_library, L"sig");
+
+					sig_size = _r_xml_getattribute_long64 (&db_info->xml_library, L"sig_size");
+					sig_mtime = _r_xml_getattribute_long64 (&db_info->xml_library, L"sig_mtime");
+
+					if (sig_size != 0 && sig_mtime != 0)
+					{
+						_app_cachefilesignature (
+							ptr_app->app_hash,
+							ptr_app->real_path,
+							ptr_app->type,
+							_app_listview_getbytype (ptr_app->type),
+							sig_string,
+							sig_size,
+							sig_mtime
+						);
+					}
+					else if (sig_string)
+					{
+						_r_obj_dereference (sig_string);
 					}
 				}
 
@@ -1016,8 +1045,9 @@ VOID _app_db_save_app (
 )
 {
 	PITEM_APP ptr_app = NULL;
-	PR_STRING expanded_path;
+	PR_STRING expanded_path, sig_string;
 	ULONG_PTR enum_key = 0;
+	LONG64 sig_mtime, sig_size;
 	BOOLEAN is_keepunusedapps;
 
 	is_keepunusedapps = _r_config_getboolean_ex(L"IsKeepUnusedApps", TRUE, NULL);
@@ -1056,6 +1086,27 @@ VOID _app_db_save_app (
 
 		if (!_r_obj_isstringempty (ptr_app->hash) && _r_config_getboolean_ex(L"IsHashesEnabled", FALSE, NULL))
 			_r_xml_setattribute (&db_info->xml_library, L"hash", ptr_app->hash->buffer);
+
+		// persist the signature cache so the next launch can skip re-verifying
+		// an unchanged binary (no-op unless certificates are enabled and the
+		// file information has actually been resolved)
+		if (_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+		{
+			if (_app_getfilesignaturecache (ptr_app->app_hash, &sig_string, &sig_size, &sig_mtime))
+			{
+				// sig may be absent for an unsigned file, the size/mtime keys
+				// alone still prove the verification already happened
+				if (sig_string)
+				{
+					_r_xml_setattribute (&db_info->xml_library, L"sig", sig_string->buffer);
+
+					_r_obj_dereference (sig_string);
+				}
+
+				_r_xml_setattribute_long64 (&db_info->xml_library, L"sig_size", sig_size);
+				_r_xml_setattribute_long64 (&db_info->xml_library, L"sig_mtime", sig_mtime);
+			}
+		}
 
 		if (!_r_obj_isstringempty (ptr_app->comment))
 			_r_xml_setattribute (&db_info->xml_library, L"comment", ptr_app->comment->buffer);

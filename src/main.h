@@ -314,6 +314,11 @@ typedef struct _ITEM_APP
 	LONG64 timestamp;
 	LONG64 timer;
 
+	// runtime only, not saved: file monitor baseline, so an unchanged binary is
+	// never re-hashed; zeroed on profile (re)load to rebuild the baseline
+	LONG64 monitor_file_size;
+	LONG64 monitor_file_mtime;
+
 	ULONG app_hash;
 
 	ENUM_TYPE_DATA type;
@@ -358,6 +363,15 @@ typedef struct _ITEM_APP_INFO
 	INT listview_id;
 
 	BOOLEAN is_loaded;
+
+	// runtime only, persisted as sig_* attributes: cached signature validity keys,
+	// the verification is skipped while both values match the on-disk binary
+	LONG64 sig_file_size;
+	LONG64 sig_file_mtime;
+	BOOLEAN is_signature_cached;
+
+	// deduplicates in-flight file_queue items; cleared by the worker on every exit path
+	volatile LONG is_queued;
 } ITEM_APP_INFO, *PITEM_APP_INFO;
 
 typedef struct _ITEM_FILTER_CONFIG
