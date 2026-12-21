@@ -135,31 +135,25 @@ VOID _app_getfileicon (
 	_Inout_ PITEM_APP_INFO ptr_app_info
 );
 
-VOID _app_getfilesignatureinfo (
-	_Inout_ PITEM_APP_INFO ptr_app_info,
-	_In_ HANDLE hfile
+ENUM_SIGNATURE_STATE _app_getsignaturestate (
+	_In_ ULONG app_hash
 );
 
-VOID _app_verifysignatureinfo (
-	_Inout_ PITEM_APP_INFO ptr_app_info,
-	_In_ HANDLE hfile
+BOOLEAN _app_signature_request (
+	_In_ ULONG app_hash
 );
 
-VOID _app_cachefilesignature (
+VOID _app_signature_invalidate (
+	_In_ ULONG app_hash
+);
+
+VOID _app_signature_reset_all (
+	VOID
+);
+
+BOOLEAN _app_signature_verify_sync (
 	_In_ ULONG app_hash,
-	_In_ PR_STRING path,
-	_In_ ENUM_TYPE_DATA type,
-	_In_ INT listview_id,
-	_Inout_opt_ PR_STRING signature_info,
-	_In_ LONG64 file_size,
-	_In_ LONG64 file_mtime
-);
-
-BOOLEAN _app_getfilesignaturecache (
-	_In_ ULONG app_hash,
-	_Out_opt_ PR_STRING_PTR out_signature,
-	_Out_opt_ PLONG64 out_size,
-	_Out_opt_ PLONG64 out_mtime
+	_Out_opt_ PR_STRING_PTR out_signature
 );
 
 VOID _app_getfileversioninfo (
@@ -231,6 +225,13 @@ VOID _app_getfileinformation (
 	_In_ INT listview_id
 );
 
+VOID _app_refreshfileinformation (
+	_In_ PR_STRING path,
+	_In_ ULONG app_hash,
+	_In_ ENUM_TYPE_DATA type,
+	_In_ INT listview_id
+);
+
 VOID _app_queue_resolver (
 	_In_ HWND hwnd,
 	_In_ INT listview_id,
@@ -239,6 +240,10 @@ VOID _app_queue_resolver (
 );
 
 VOID NTAPI _app_queue_fileinformation (
+	_In_ PVOID arglist
+);
+
+VOID NTAPI _app_queue_signatureinfo (
 	_In_ PVOID arglist
 );
 

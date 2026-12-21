@@ -538,25 +538,14 @@ VOID _app_config_apply (
 		case IDC_USECERTIFICATES_CHK:
 		case IDM_USECERTIFICATES_CHK:
 		{
-			PITEM_APP ptr_app = NULL;
-			ULONG_PTR enum_key = 0;
-
 			_r_config_setboolean_ex(L"IsCertificatesEnabled", new_val, NULL);
 
 			if (hmenu)
 				_r_menu_checkitem (hmenu, IDM_USECERTIFICATES_CHK, 0, MF_BYCOMMAND, new_val);
 
-			if (new_val)
-			{
-				_r_queuedlock_acquireshared (&lock_apps);
+			_app_signature_reset_all ();
 
-				while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&ptr_app, NULL, &enum_key))
-				{
-					_app_getfileinformation (ptr_app->real_path, ptr_app->app_hash, ptr_app->type, _app_listview_getbytype (ptr_app->type));
-				}
-
-				_r_queuedlock_releaseshared (&lock_apps);
-			}
+			_app_listview_updateby_id (hwnd, DATA_LISTVIEW_CURRENT, PR_UPDATE_TYPE | PR_UPDATE_FORCE);
 
 			break;
 		}
@@ -591,7 +580,7 @@ VOID _app_config_apply (
 
 				while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&ptr_app, NULL, &enum_key))
 				{
-					_app_getfileinformation (ptr_app->real_path, ptr_app->app_hash, ptr_app->type, _app_listview_getbytype (ptr_app->type));
+					_app_refreshfileinformation (ptr_app->real_path, ptr_app->app_hash, ptr_app->type, _app_listview_getbytype (ptr_app->type));
 				}
 
 				_r_queuedlock_releaseshared (&lock_apps);
@@ -1881,6 +1870,7 @@ VOID _app_initialize_once ()
 
 	_r_workqueue_initialize (&resolver_queue, 6, &environment, L"ResolverQueue");
 	_r_workqueue_initialize (&log_queue, 6, &environment, L"LogQueue");
+	_r_workqueue_initialize (&signature_queue, 2, &environment, L"SignatureQueue");
 
 	_r_sys_setenvironment (&environment, THREAD_PRIORITY_HIGHEST, IoPriorityHigh, MEMORY_PRIORITY_NORMAL);
 
@@ -2251,6 +2241,43 @@ INT_PTR CALLBACK DlgProc (
 		case WM_QUEUEDREDRAW:
 		{
 			SetTimer (hwnd, INFOREDRAW_TIMER_ID, INFOREDRAW_TIMEOUT, NULL);
+
+			break;
+		}
+
+		case WM_UPDATEAPPITEM:
+		{
+			PITEM_APP ptr_app;
+			HWND hnotify;
+			ULONG app_hash;
+
+			app_hash = (ULONG)wparam;
+
+			_app_listview_updateitemby_param (hwnd, app_hash, TRUE);
+
+			if (lparam)
+				_app_listview_queueredraw (hwnd, (INT)lparam);
+
+			// signatures may arrive after a notification was shown: retry cached auto rules
+			ptr_app = _app_getappitem (app_hash);
+
+			if (ptr_app)
+			{
+				if (_app_autorules_applytoapp (hwnd, ptr_app, FALSE))
+				{
+					if (ptr_app->notification)
+						_app_notify_freeobject (NULL, ptr_app);
+
+					_app_profile_save_deferred ();
+				}
+
+				_r_obj_dereference (ptr_app);
+			}
+
+			hnotify = _app_notify_getwindow (NULL);
+
+			if (hnotify && _app_notify_getapp_id (hnotify) == app_hash)
+				_app_notify_refresh (hnotify);
 
 			break;
 		}

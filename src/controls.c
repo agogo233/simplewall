@@ -86,6 +86,8 @@ VOID _app_getapptooltipstring (
 
 	if (ptr_app_info)
 	{
+		_app_signature_request (app_hash);
+
 		if (!_r_obj_isstringempty (ptr_app_info->version_info))
 		{
 			_r_obj_appendstringbuilder (&sb, SZ_TAB);
@@ -133,13 +135,16 @@ VOID _app_getapptooltipstring (
 	// file signature
 	if (ptr_app_info)
 	{
-		if (!_r_obj_isstringempty (ptr_app_info->signature_info))
+		PR_STRING signature = NULL;
+
+		if (_app_getappinfoparam2 (app_hash, 0, INFO_SIGNATURE_STRING, &signature, sizeof (PR_STRING)) &&
+			!_r_obj_isstringempty (signature))
 		{
 			string = _r_obj_concatstrings (
 				4,
 				_r_locale_getstring (IDS_SIGNATURE),
 				L":\r\n" SZ_TAB,
-				ptr_app_info->signature_info->buffer,
+				signature->buffer,
 				SZ_CRLF
 			);
 
@@ -147,6 +152,9 @@ VOID _app_getapptooltipstring (
 
 			_r_obj_dereference (string);
 		}
+
+		if (signature)
+			_r_obj_dereference (signature);
 	}
 
 	_r_obj_deletestringbuilder (&sb);
@@ -300,6 +308,9 @@ VOID _app_getapptooltipstring (
 
 		_r_obj_appendstringbuilder (buffer, SZ_CRLF);
 	}
+
+	if (ptr_app_info)
+		_r_obj_dereference (ptr_app_info);
 }
 
 _Ret_maybenull_

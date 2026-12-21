@@ -2562,47 +2562,35 @@ PR_STRING _app_autorules_getappsignature (
 	_In_ BOOLEAN is_allowsync
 )
 {
-	PITEM_APP_INFO ptr_app_info;
 	PR_STRING string = NULL;
-	HANDLE hfile;
-	NTSTATUS status;
+	ENUM_SIGNATURE_STATE state;
 
 	if (ptr_app->type != DATA_APP_REGULAR || _r_obj_isstringempty (ptr_app->real_path))
 		return NULL;
 
-	// cached by the file information queue
-	if (_app_getappinfoparam2 (ptr_app->app_hash, 0, INFO_SIGNATURE_STRING, &string, sizeof (PR_STRING)))
+	if (!_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+		return NULL;
+
+	if (is_allowsync)
+	{
+		_app_signature_verify_sync (ptr_app->app_hash, &string);
+
 		return string;
-
-	if (!is_allowsync || !_app_isappvalidbinary (ptr_app->real_path))
-		return NULL;
-
-	status = _r_fs_openfile (&ptr_app->real_path->sr, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE | FILE_SHARE_WRITE, 0, FALSE, &hfile);
-
-	if (!NT_SUCCESS (status))
-		return NULL;
-
-	// the cache entry is created by _app_addapplication for every valid binary
-	ptr_app_info = _app_getappinfobyhash2 (ptr_app->app_hash);
-
-	if (ptr_app_info)
-	{
-		// store into cache, so the next lookup is free
-		_app_getfilesignatureinfo (ptr_app_info, hfile);
-
-		if (!_r_obj_isstringempty (ptr_app_info->signature_info))
-			string = _r_obj_reference (ptr_app_info->signature_info);
-
-		_r_obj_dereference (ptr_app_info);
-	}
-	else
-	{
-		string = NULL;
 	}
 
-	NtClose (hfile);
+	state = _app_getsignaturestate (ptr_app->app_hash);
 
-	return string;
+	if (state == SIGNATURE_SIGNED && _app_getappinfoparam2 (ptr_app->app_hash, 0, INFO_SIGNATURE_STRING, &string, sizeof (PR_STRING)))
+	{
+		_app_signature_request (ptr_app->app_hash);
+
+		return string;
+	}
+
+	if (state == SIGNATURE_UNKNOWN || state == SIGNATURE_SIGNED || state == SIGNATURE_UNSIGNED || state == SIGNATURE_ERROR)
+		_app_signature_request (ptr_app->app_hash);
+
+	return NULL;
 }
 
 // a folder name generated for one launch only: a guid (with or without braces) or a .NET Path.GetRandomFileName name (8 + "." + 3)
@@ -2838,7 +2826,9 @@ BOOLEAN _app_autorules_applytoapp (
 	PR_STRING signature = NULL;
 	PR_LIST rules;
 	HWND hmain;
+	ENUM_SIGNATURE_STATE signature_state;
 	BOOLEAN is_allow;
+	BOOLEAN is_signature_known = TRUE;
 
 	UNREFERENCED_PARAMETER (hwnd);
 
@@ -2857,9 +2847,20 @@ BOOLEAN _app_autorules_applytoapp (
 		is_allowsync = FALSE;
 
 	if (_app_autorules_havepublisherrules ())
+	{
 		signature = _app_autorules_getappsignature (ptr_app, is_allowsync);
 
-	if (is_allowsync)
+		if (!is_allowsync)
+			_app_signature_request (ptr_app->app_hash);
+
+		if (is_allowsync)
+		{
+			signature_state = _app_getsignaturestate (ptr_app->app_hash);
+			is_signature_known = (signature_state == SIGNATURE_SIGNED || signature_state == SIGNATURE_UNSIGNED);
+		}
+	}
+
+	if (is_allowsync && is_signature_known)
 		ptr_app->is_autorulechecked = TRUE;
 
 	if (!_app_autorules_match (ptr_app, signature, &is_allow))
@@ -2991,7 +2992,7 @@ VOID _app_autorules_generatemenu (
 		_r_menu_addseparator (hmenu);
 
 	// publisher
-	signature = _app_autorules_getappsignature (ptr_app, TRUE);
+	signature = _app_autorules_getappsignature (ptr_app, FALSE);
 
 	if (signature)
 	{
@@ -3027,7 +3028,15 @@ VOID _app_autorules_generatemenu (
 	}
 	else
 	{
-		_r_menu_additem (hmenu, id_publisher, _r_locale_getstring (IDS_AUTORULE_NOPUBLISHER));
+		ULONG text_id = IDS_AUTORULE_NOPUBLISHER;
+		ENUM_SIGNATURE_STATE signature_state = _r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL) ? _app_getsignaturestate (app_hash) : SIGNATURE_UNSIGNED;
+
+		if (signature_state == SIGNATURE_QUEUED || signature_state == SIGNATURE_VERIFYING)
+			text_id = IDS_SIGN_VERIFYING;
+		else if (signature_state == SIGNATURE_ERROR)
+			text_id = IDS_SIGN_ERROR;
+
+		_r_menu_additem (hmenu, id_publisher, _r_locale_getstring (text_id));
 		_r_menu_enableitem (hmenu, id_publisher, FALSE, FALSE);
 	}
 
@@ -3081,7 +3090,7 @@ BOOLEAN _app_autorules_createfromnotify (
 
 	if (ctrl_id == IDM_AUTORULE_ALLOW_UPDATES || ctrl_id == IDM_AUTORULE_BLOCK_UPDATES)
 	{
-		signature = _app_autorules_getappsignature (ptr_app, TRUE);
+		signature = _app_autorules_getappsignature (ptr_app, FALSE);
 		pattern = _app_autorules_updatepattern (ptr_app->real_path);
 
 		if (signature && pattern)
@@ -3095,7 +3104,7 @@ BOOLEAN _app_autorules_createfromnotify (
 	}
 	else if (is_publisher)
 	{
-		signature = _app_autorules_getappsignature (ptr_app, TRUE);
+		signature = _app_autorules_getappsignature (ptr_app, FALSE);
 
 		if (signature)
 		{
@@ -3151,8 +3160,8 @@ BOOLEAN _app_autorules_createfromnotify (
 		if (!ptr_item)
 			continue;
 
-		// apps waiting for an answer get a real signature check, the rest use the cache
-		if (_app_autorules_applytoapp (hwnd, ptr_item, (ptr_item->notification != NULL) || (ptr_item->app_hash == app_hash)))
+		// pending apps use the cached signature and queue an async refresh; never block the UI thread
+		if (_app_autorules_applytoapp (hwnd, ptr_item, FALSE))
 		{
 			if (ptr_item->notification)
 				_r_obj_clearreference ((PVOID_PTR)&ptr_item->notification);

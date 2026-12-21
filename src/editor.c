@@ -425,6 +425,89 @@ INT_PTR CALLBACK EditorRuleProc (
 	return FALSE;
 }
 
+static BOOLEAN _app_editor_updatesignature (
+	_In_ HWND hwnd,
+	_In_ ULONG app_hash
+)
+{
+	PR_STRING string = NULL;
+	ENUM_SIGNATURE_STATE state;
+	LPCWSTR text;
+	BOOLEAN is_pending = FALSE;
+
+	if (!GetDlgItem (hwnd, IDC_APP_SIGNATURE_ID))
+		return FALSE;
+
+	state = _r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL) ? _app_getsignaturestate (app_hash) : SIGNATURE_UNSIGNED;
+
+	switch (state)
+	{
+		case SIGNATURE_SIGNED:
+		{
+			if (_app_getappinfoparam2 (app_hash, 0, INFO_SIGNATURE_STRING, &string, sizeof (PR_STRING)) && !_r_obj_isstringempty2 (string))
+			{
+				text = string->buffer;
+				is_pending = _app_signature_request (app_hash);
+			}
+			else
+			{
+				text = _r_locale_getstring (IDS_SIGN_ERROR);
+				is_pending = _app_signature_request (app_hash);
+			}
+
+			break;
+		}
+
+		case SIGNATURE_UNSIGNED:
+		{
+			text = _r_locale_getstring (IDS_SIGN_UNSIGNED);
+			is_pending = _app_signature_request (app_hash);
+
+			break;
+		}
+
+		case SIGNATURE_ERROR:
+		{
+			is_pending = _app_signature_request (app_hash);
+
+			if (is_pending)
+				text = _r_locale_getstring (IDS_SIGN_VERIFYING);
+			else
+				text = _r_locale_getstring (IDS_SIGN_ERROR);
+
+			break;
+		}
+
+		default:
+		{
+			if (_app_signature_request (app_hash))
+			{
+				text = _r_locale_getstring (IDS_SIGN_VERIFYING);
+				is_pending = TRUE;
+			}
+			else
+			{
+				text = _r_locale_getstring (state == SIGNATURE_UNKNOWN ? IDS_SIGN_UNSIGNED : IDS_SIGN_ERROR);
+			}
+
+			break;
+		}
+	}
+
+	_r_ctrl_setstringformat (
+		hwnd,
+		IDC_APP_SIGNATURE_ID,
+		L"%s: %s",
+		_r_locale_getstring (IDS_SIGNATURE),
+		text
+	);
+
+	if (string)
+		_r_obj_dereference (string);
+
+	return is_pending;
+}
+
 INT_PTR CALLBACK EditorPagesProc (
 	_In_ HWND hwnd,
 	_In_ UINT msg,
@@ -726,23 +809,11 @@ INT_PTR CALLBACK EditorPagesProc (
 			// app signature
 			if (GetDlgItem (hwnd, IDC_APP_SIGNATURE_ID))
 			{
-				string = NULL;
-
-				_app_getappinfoparam2 (context->ptr_app->app_hash, 0, INFO_SIGNATURE_STRING, &string, sizeof (PR_STRING));
-
-				_r_ctrl_setstringformat (
-					hwnd,
-					IDC_APP_SIGNATURE_ID,
-					L"%s: %s",
-					_r_locale_getstring (IDS_SIGNATURE),
-					_r_obj_getstringordefault (string, _r_locale_getstring (IDS_SIGN_UNSIGNED))
-				);
+				if (_app_editor_updatesignature (hwnd, context->ptr_app->app_hash))
+					SetTimer (hwnd, GENERAL_ID, INFOREDRAW_TIMEOUT, NULL);
 
 				_r_edit_setmargin (hwnd, IDC_APP_NAME_ID, 0, 0);
 				_r_edit_setmargin (hwnd, IDC_APP_SIGNATURE_ID, 0, 0);
-
-				if (string)
-					_r_obj_dereference (string);
 			}
 
 			// app path
@@ -839,6 +910,8 @@ INT_PTR CALLBACK EditorPagesProc (
 
 		case WM_DESTROY:
 		{
+			KillTimer (hwnd, GENERAL_ID);
+
 			_app_search_cleanup (hwnd);
 
 			// apps
@@ -853,6 +926,25 @@ INT_PTR CALLBACK EditorPagesProc (
 
 			if (context && context->hicon)
 				DestroyIcon (context->hicon);
+
+			break;
+		}
+
+		case WM_TIMER:
+		{
+			if (wparam == GENERAL_ID)
+			{
+				context = _app_editor_getcontext (hwnd);
+
+				if (!context || !context->ptr_app || !GetDlgItem (hwnd, IDC_APP_SIGNATURE_ID))
+				{
+					KillTimer (hwnd, GENERAL_ID);
+					break;
+				}
+
+				if (!_app_editor_updatesignature (hwnd, context->ptr_app->app_hash))
+					KillTimer (hwnd, GENERAL_ID);
+			}
 
 			break;
 		}

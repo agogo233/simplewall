@@ -84,6 +84,7 @@ DECLSPEC_SELECTANY R_QUEUED_LOCK lock_cache_information = PR_QUEUED_LOCK_INIT;
 DECLSPEC_SELECTANY R_QUEUED_LOCK lock_cache_resolution = PR_QUEUED_LOCK_INIT;
 
 DECLSPEC_SELECTANY R_WORKQUEUE file_queue = {0};
+DECLSPEC_SELECTANY R_WORKQUEUE signature_queue = {0};
 DECLSPEC_SELECTANY R_WORKQUEUE log_queue = {0};
 DECLSPEC_SELECTANY R_WORKQUEUE resolver_queue = {0};
 DECLSPEC_SELECTANY R_WORKQUEUE resolve_notify_queue = {0};
@@ -129,6 +130,7 @@ DECLSPEC_SELECTANY const LONG64 timer_array[] =
 #define WM_UPDATEINTERFACE (WM_APP + 23)
 #define WM_QUEUEDREDRAW (WM_APP + 24)
 #define WM_INSTALLFILTERS (WM_APP + 25)
+#define WM_UPDATEAPPITEM (WM_APP + 26)
 
 // Missing routine library functions (compatibility shims)
 // note: a control id of zero means that the given window is the target itself

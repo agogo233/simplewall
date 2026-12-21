@@ -42,6 +42,262 @@ VOID NTAPI _app_dereferenceappinfo (
 
 	if (ptr_item->path)
 		_r_obj_dereference (ptr_item->path);
+
+	if (ptr_item->hsignature_event)
+		NtClose (ptr_item->hsignature_event);
+}
+
+// optional NTFS USN query input (same layout as READ_FILE_USN_DATA)
+typedef struct _APP_READ_FILE_USN_DATA
+{
+	USN LowUsn;
+	USN HighUsn;
+} APP_READ_FILE_USN_DATA, *PAPP_READ_FILE_USN_DATA;
+
+typedef struct _APP_FILE_ID_INFORMATION
+{
+	UINT64 volume_serial;
+	BYTE file_id[16];
+} APP_FILE_ID_INFORMATION, *PAPP_FILE_ID_INFORMATION;
+
+typedef struct _USN_CACHE_ENTRY
+{
+	UINT64 volume_serial;
+	BOOLEAN is_known;
+	BOOLEAN is_supported;
+} USN_CACHE_ENTRY, *PUSN_CACHE_ENTRY;
+
+static R_QUEUED_LOCK lock_usn_cache = PR_QUEUED_LOCK_INIT;
+static USN_CACHE_ENTRY usn_cache[16] = {0};
+
+static BOOLEAN _app_usn_cache_get (
+	_In_ UINT64 volume_serial,
+	_Out_ PBOOLEAN out_known
+)
+{
+	BOOLEAN is_supported = FALSE;
+
+	*out_known = FALSE;
+
+	if (!volume_serial)
+		return FALSE;
+
+	_r_queuedlock_acquireshared (&lock_usn_cache);
+
+	for (ULONG_PTR i = 0; i < RTL_NUMBER_OF (usn_cache); i++)
+	{
+		if (usn_cache[i].is_known && usn_cache[i].volume_serial == volume_serial)
+		{
+			*out_known = TRUE;
+			is_supported = usn_cache[i].is_supported;
+
+			break;
+		}
+	}
+
+	_r_queuedlock_releaseshared (&lock_usn_cache);
+
+	return is_supported;
+}
+
+static VOID _app_usn_cache_set (
+	_In_ UINT64 volume_serial,
+	_In_ BOOLEAN is_supported
+)
+{
+	ULONG_PTR free_index = SIZE_MAX;
+
+	if (!volume_serial)
+		return;
+
+	_r_queuedlock_acquireexclusive (&lock_usn_cache);
+
+	for (ULONG_PTR i = 0; i < RTL_NUMBER_OF (usn_cache); i++)
+	{
+		if (usn_cache[i].is_known && usn_cache[i].volume_serial == volume_serial)
+		{
+			usn_cache[i].is_supported = is_supported;
+
+			_r_queuedlock_releaseexclusive (&lock_usn_cache);
+
+			return;
+		}
+
+		if (!usn_cache[i].is_known && free_index == SIZE_MAX)
+			free_index = i;
+	}
+
+	if (free_index == SIZE_MAX)
+		free_index = volume_serial % RTL_NUMBER_OF (usn_cache);
+
+	usn_cache[free_index].volume_serial = volume_serial;
+	usn_cache[free_index].is_supported = is_supported;
+	usn_cache[free_index].is_known = TRUE;
+
+	_r_queuedlock_releaseexclusive (&lock_usn_cache);
+}
+
+// opens metadata only (no file content read) and returns the change fingerprint.
+static BOOLEAN _app_get_file_identity (
+	_In_ HANDLE hfile,
+	_Out_ PFILE_IDENTITY identity
+)
+{
+	FILE_BASIC_INFORMATION basic_info = {0};
+	BY_HANDLE_FILE_INFORMATION file_info = {0};
+	APP_FILE_ID_INFORMATION file_id_info = {0};
+	IO_STATUS_BLOCK isb;
+	NTSTATUS status;
+
+	RtlZeroMemory (identity, sizeof (FILE_IDENTITY));
+
+	status = NtQueryInformationFile (hfile, &isb, &basic_info, sizeof (basic_info), FileBasicInformation);
+
+	if (!NT_SUCCESS (status))
+		return FALSE;
+
+	if (!NT_SUCCESS (_r_fs_getsize2 (NULL, hfile, &identity->file_size)))
+		return FALSE;
+
+	identity->creation_time = (UINT64)basic_info.CreationTime.QuadPart;
+	identity->last_write_time = (UINT64)basic_info.LastWriteTime.QuadPart;
+	identity->change_time = (UINT64)basic_info.ChangeTime.QuadPart;
+
+	if (GetFileInformationByHandle (hfile, &file_info))
+	{
+		identity->volume_serial = file_info.dwVolumeSerialNumber;
+		identity->file_id_low = file_info.nFileIndexLow;
+		identity->file_id_high = file_info.nFileIndexHigh;
+		identity->has_file_id = TRUE;
+	}
+
+	if (NT_SUCCESS (NtQueryInformationFile (hfile, &isb, &file_id_info, sizeof (file_id_info), FileIdInformation)))
+	{
+		identity->volume_serial = file_id_info.volume_serial;
+
+		RtlCopyMemory (&identity->file_id_low, file_id_info.file_id, sizeof (UINT64));
+		RtlCopyMemory (&identity->file_id_high, file_id_info.file_id + sizeof (UINT64), sizeof (UINT64));
+
+		identity->has_file_id = TRUE;
+	}
+
+	if (identity->volume_serial)
+	{
+		UINT64 usn_buffer[0x1000 / sizeof (UINT64)];
+		APP_READ_FILE_USN_DATA usn_query = {0, 0x7FFFFFFFFFFFFFFFLL};
+		DWORD bytes_returned = 0;
+		DWORD error_code = ERROR_SUCCESS;
+		BOOLEAN is_known = FALSE;
+		BOOLEAN is_supported;
+		BOOLEAN is_success = FALSE;
+
+		is_supported = _app_usn_cache_get (identity->volume_serial, &is_known);
+
+		if (!is_known || is_supported)
+		{
+			if (DeviceIoControl (
+				hfile,
+				FSCTL_READ_FILE_USN_DATA,
+				&usn_query,
+				sizeof (usn_query),
+				usn_buffer,
+				sizeof (usn_buffer),
+				&bytes_returned,
+				NULL
+			))
+			{
+				is_success = TRUE;
+			}
+			else if (DeviceIoControl (
+				hfile,
+				FSCTL_READ_FILE_USN_DATA,
+				NULL,
+				0,
+				usn_buffer,
+				sizeof (usn_buffer),
+				&bytes_returned,
+				NULL
+			))
+			{
+				is_success = TRUE;
+			}
+
+			if (!is_success)
+				error_code = GetLastError ();
+
+			if (is_success)
+			{
+				BOOLEAN is_valid = FALSE;
+
+				if (bytes_returned >= sizeof (USN_RECORD_V2))
+				{
+					PUSN_RECORD_V2 usn_record = (PUSN_RECORD_V2)usn_buffer;
+
+					if (usn_record->MajorVersion == 2 &&
+						usn_record->RecordLength >= sizeof (USN_RECORD_V2) &&
+						usn_record->RecordLength <= bytes_returned)
+					{
+						identity->file_usn = usn_record->Usn;
+						identity->has_usn = TRUE;
+						is_valid = TRUE;
+
+						if (!is_known)
+							_app_usn_cache_set (identity->volume_serial, TRUE);
+					}
+				}
+
+				if (!is_valid && !is_known)
+					_app_usn_cache_set (identity->volume_serial, FALSE);
+			}
+			else if (!is_known)
+			{
+				// permanent fallback only for filesystems/volumes without USN support;
+				// transient errors are retried on the next identity probe
+				if (error_code == ERROR_INVALID_FUNCTION ||
+					error_code == ERROR_NOT_SUPPORTED ||
+					error_code == ERROR_INVALID_PARAMETER ||
+					error_code == ERROR_INVALID_LEVEL)
+				{
+					_app_usn_cache_set (identity->volume_serial, FALSE);
+				}
+			}
+		}
+	}
+
+	return TRUE;
+}
+
+static BOOLEAN _app_file_identity_equal (
+	_In_ const FILE_IDENTITY* identity1,
+	_In_ const FILE_IDENTITY* identity2
+)
+{
+	if (identity1->file_size != identity2->file_size ||
+		identity1->creation_time != identity2->creation_time ||
+		identity1->last_write_time != identity2->last_write_time ||
+		identity1->change_time != identity2->change_time)
+	{
+		return FALSE;
+	}
+
+	if (identity1->has_file_id != identity2->has_file_id)
+		return FALSE;
+
+	if (identity1->has_file_id &&
+		(identity1->volume_serial != identity2->volume_serial ||
+			identity1->file_id_low != identity2->file_id_low ||
+			identity1->file_id_high != identity2->file_id_high))
+	{
+		return FALSE;
+	}
+
+	if (identity1->has_usn != identity2->has_usn)
+		return FALSE;
+
+	if (identity1->has_usn && identity1->file_usn != identity2->file_usn)
+		return FALSE;
+
+	return TRUE;
 }
 
 VOID NTAPI _app_dereferenceruleconfig (
@@ -485,6 +741,7 @@ BOOLEAN _app_getappinfoparam2 (
 		case INFO_SIGNATURE_STRING:
 		{
 			PVOID ptr;
+			BOOLEAN is_found = FALSE;
 
 			if (length != sizeof (PVOID))
 			{
@@ -494,18 +751,28 @@ BOOLEAN _app_getappinfoparam2 (
 				return FALSE;
 			}
 
-			if (ptr_app_info && !_r_obj_isstringempty (ptr_app_info->signature_info))
+			if (ptr_app_info)
 			{
-				ptr = _r_obj_reference (ptr_app_info->signature_info);
+				_r_queuedlock_acquireshared (&lock_cache_information);
 
-				RtlCopyMemory (buffer, &ptr, length);
+				if (!_r_obj_isstringempty (ptr_app_info->signature_info))
+				{
+					ptr = _r_obj_reference (ptr_app_info->signature_info);
+
+					RtlCopyMemory (buffer, &ptr, length);
+
+					is_found = TRUE;
+				}
+
+				_r_queuedlock_releaseshared (&lock_cache_information);
 
 				_r_obj_dereference (ptr_app_info);
 
-				return TRUE;
+				if (is_found)
+					return TRUE;
 			}
 
-			break;
+			return FALSE;
 		}
 
 		case INFO_VERSION_STRING:
@@ -545,17 +812,17 @@ BOOLEAN _app_isappsigned (
 	_In_ ULONG app_hash
 )
 {
-	PR_STRING string = NULL;
-	BOOLEAN is_signed = FALSE;
+	ENUM_SIGNATURE_STATE state;
 
-	if (_app_getappinfoparam2 (app_hash, 0, INFO_SIGNATURE_STRING, &string, sizeof (PR_STRING)))
-	{
-		is_signed = !_r_obj_isstringempty2 (string);
+	if (!_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+		return FALSE;
 
-		_r_obj_dereference (string);
-	}
+	state = _app_getsignaturestate (app_hash);
 
-	return is_signed;
+	if (state != SIGNATURE_QUEUED && state != SIGNATURE_VERIFYING)
+		_app_signature_request (app_hash);
+
+	return (state == SIGNATURE_SIGNED);
 }
 
 BOOLEAN _app_isappvalidbinary (
@@ -918,6 +1185,8 @@ NTSTATUS _app_verifyfilefromcatalog (
 		return STATUS_FILE_TOO_LARGE;
 	}
 
+	status = TRUST_E_NOSIGNATURE;
+
 	if (_app_calculatefilehash (hfile, algorithm_id, &file_hash, &file_hash_length, &hcat_admin))
 	{
 		hcat_info = CryptCATAdminEnumCatalogFromHash (hcat_admin, (PBYTE)file_hash, file_hash_length, 0, NULL);
@@ -967,9 +1236,25 @@ NTSTATUS _app_verifyfilefromcatalog (
 	return status;
 }
 
-VOID _app_getfilesignatureinfo (
-	_Inout_ PITEM_APP_INFO ptr_app_info,
-	_In_ HANDLE hfile
+#define SIGNATURE_CACHE_TTL 5
+#define SIGNATURE_RETRY_TIMEOUT 5
+#define SIGNATURE_WAIT_TIMEOUT 2000
+
+typedef struct _SIGNATURE_WORK
+{
+	PITEM_APP_INFO ptr_app_info;
+
+	ULONG app_hash;
+	ULONG generation;
+
+	BOOLEAN is_refresh;
+} SIGNATURE_WORK, *PSIGNATURE_WORK;
+
+static BOOLEAN _app_signature_query (
+	_In_ PITEM_APP_INFO ptr_app_info,
+	_In_ HANDLE hfile,
+	_Out_ PR_STRING_PTR out_signature,
+	_Out_ PBOOLEAN out_is_unsigned
 )
 {
 	GUID WinTrustActionGenericVerifyV2 = WINTRUST_ACTION_GENERIC_VERIFY_V2;
@@ -977,20 +1262,8 @@ VOID _app_getfilesignatureinfo (
 	PR_STRING string = NULL;
 	LONG status;
 
-	// clean value
-	_r_queuedlock_acquireexclusive (&lock_cache_information);
-
-	__try
-	{
-		if (ptr_app_info->signature_info)
-			_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER)
-	{
-		NOTHING;
-	}
-
-	_r_queuedlock_releaseexclusive (&lock_cache_information);
+	*out_signature = NULL;
+	*out_is_unsigned = FALSE;
 
 	file_info.cbStruct = sizeof (WINTRUST_FILE_INFO);
 	file_info.pcwszFilePath = ptr_app_info->path->buffer;
@@ -1003,169 +1276,664 @@ VOID _app_getfilesignatureinfo (
 		status = _app_verifyfilefromcatalog (hfile, ptr_app_info->path->buffer, _r_sys_isosversiongreaterorequal (WINDOWS_8) ? BCRYPT_SHA256_ALGORITHM : NULL, &string);
 
 		if (status == TRUST_E_NOSIGNATURE)
-			_app_verifyfilefromcatalog (hfile, ptr_app_info->path->buffer, BCRYPT_SHA1_ALGORITHM, &string);
+			status = _app_verifyfilefromcatalog (hfile, ptr_app_info->path->buffer, BCRYPT_SHA1_ALGORITHM, &string);
 	}
 
-	_r_queuedlock_acquireexclusive (&lock_cache_information);
+	*out_signature = string;
 
-	__try
+	if (string)
+		return TRUE;
+
+	if (status == TRUST_E_NOSIGNATURE || status == STATUS_FILE_TOO_LARGE || NT_SUCCESS (status))
 	{
-		_r_obj_movereference ((PVOID_PTR)&ptr_app_info->signature_info, string);
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER)
-	{
-		NOTHING;
+		// no signature found (or the catalog path is skipped above the size limit
+		// and the embedded check also returned no signature)
+		*out_is_unsigned = TRUE;
+
+		return TRUE;
 	}
 
-	_r_queuedlock_releaseexclusive (&lock_cache_information);
+	return FALSE;
 }
 
-// verifies the signature of the opened binary unless the persisted cache is
-// still valid; the cache keys (size/write-time) are refreshed after each
-// full verification so subsequent queries (and next launches) skip the read
-VOID _app_verifysignatureinfo (
-	_Inout_ PITEM_APP_INFO ptr_app_info,
-	_In_ HANDLE hfile
-)
-{
-	FILETIME write_time = {0};
-	LONG64 file_mtime = 0, file_size = 0;
-	BOOLEAN is_validmetadata, is_cachevalid = FALSE;
-
-	is_validmetadata = NT_SUCCESS (_r_fs_getsize2 (NULL, hfile, &file_size)) &&
-		NT_SUCCESS (_r_fs_gettimestamp (hfile, NULL, NULL, &write_time));
-
-	if (is_validmetadata)
-	{
-		file_mtime = ((LONG64)write_time.dwHighDateTime << 32) | write_time.dwLowDateTime;
-
-		// reuse the cached signature while the on-disk binary is unchanged
-		_r_queuedlock_acquireshared (&lock_cache_information);
-
-		is_cachevalid = ptr_app_info->is_signature_cached &&
-			ptr_app_info->sig_file_size == file_size &&
-			ptr_app_info->sig_file_mtime == file_mtime;
-
-		_r_queuedlock_releaseshared (&lock_cache_information);
-
-		if (is_cachevalid)
-			return;
-	}
-
-	_app_getfilesignatureinfo (ptr_app_info, hfile);
-
-	if (is_validmetadata)
-	{
-		_r_queuedlock_acquireexclusive (&lock_cache_information);
-
-		ptr_app_info->sig_file_size = file_size;
-		ptr_app_info->sig_file_mtime = file_mtime;
-		ptr_app_info->is_signature_cached = TRUE;
-
-		_r_queuedlock_releaseexclusive (&lock_cache_information);
-	}
-}
-
-// registers a signature restored from the profile into the information cache;
-// takes over the reference of signature_info (may be NULL for unsigned files)
-VOID _app_cachefilesignature (
-	_In_ ULONG app_hash,
-	_In_ PR_STRING path,
-	_In_ ENUM_TYPE_DATA type,
-	_In_ INT listview_id,
-	_Inout_opt_ PR_STRING signature_info,
-	_In_ LONG64 file_size,
-	_In_ LONG64 file_mtime
+static PITEM_APP_INFO _app_signature_get_appinfo (
+	_In_ ULONG app_hash
 )
 {
 	PITEM_APP_INFO ptr_app_info;
+	PITEM_APP ptr_app;
 
-	if (_r_obj_isstringempty (path))
-	{
-		// cannot register a cache entry without a valid path
-		if (signature_info)
-			_r_obj_dereference (signature_info);
-
-		return;
-	}
-
-	_r_queuedlock_acquireexclusive (&lock_cache_information);
-
-	ptr_app_info = (PITEM_APP_INFO)_r_obj_findhashtablepointer (cache_information, app_hash);
+	ptr_app_info = _app_getappinfobyhash2 (app_hash);
 
 	if (ptr_app_info)
+		return ptr_app_info;
+
+	ptr_app = _app_getappitem (app_hash);
+
+	if (ptr_app)
 	{
-		// refresh in place (a worker may have created the entry meanwhile)
-		_r_obj_movereference ((PVOID_PTR)&ptr_app_info->signature_info, signature_info);
+		if (_app_isappvalidbinary (ptr_app->real_path))
+			_app_getfileinformation (ptr_app->real_path, ptr_app->app_hash, ptr_app->type, _app_listview_getbytype (ptr_app->type));
 
-		ptr_app_info->sig_file_size = file_size;
-		ptr_app_info->sig_file_mtime = file_mtime;
-		ptr_app_info->is_signature_cached = TRUE;
-
-		_r_obj_dereference (ptr_app_info);
+		_r_obj_dereference (ptr_app);
 	}
-	else
+
+	return _app_getappinfobyhash2 (app_hash);
+}
+
+static VOID _app_signature_notify_ui (
+	_In_ PITEM_APP_INFO ptr_app_info
+)
+{
+	HWND hwnd;
+
+	hwnd = _r_app_gethwnd ();
+
+	if (hwnd && ptr_app_info->listview_id)
+		PostMessageW (hwnd, WM_UPDATEAPPITEM, (WPARAM)ptr_app_info->app_hash, (LPARAM)ptr_app_info->listview_id);
+}
+
+static VOID _app_signature_set_error (
+	_Inout_ PITEM_APP_INFO ptr_app_info,
+	_In_ ULONG generation,
+	_In_ LONG64 now
+)
+{
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	if (ptr_app_info->signature_state == SIGNATURE_VERIFYING)
 	{
-		ptr_app_info = (PITEM_APP_INFO)_r_obj_allocate (sizeof (ITEM_APP_INFO), &_app_dereferenceappinfo);
+		if (ptr_app_info->signature_generation != generation)
+		{
+			// an invalidate/reset happened while this verification was running;
+			// release the state so a new request can start instead of hanging
+			ptr_app_info->signature_state = SIGNATURE_UNKNOWN;
+			ptr_app_info->is_signature_queued = 0;
+		}
+		else
+		{
+			ptr_app_info->signature_state = SIGNATURE_ERROR;
+			ptr_app_info->signature_retry_time = now + SIGNATURE_RETRY_TIMEOUT;
+			ptr_app_info->signature_checked_time = 0;
+			ptr_app_info->has_signature_identity = FALSE;
 
-		ptr_app_info->path = _r_obj_reference (path);
-		ptr_app_info->app_hash = app_hash;
-		ptr_app_info->type = type;
-		ptr_app_info->listview_id = listview_id;
+			if (ptr_app_info->signature_info)
+				_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+		}
 
-		ptr_app_info->signature_info = signature_info;
-
-		ptr_app_info->sig_file_size = file_size;
-		ptr_app_info->sig_file_mtime = file_mtime;
-		ptr_app_info->is_signature_cached = TRUE;
-
-		_r_obj_addhashtablepointer (cache_information, app_hash, ptr_app_info);
+		if (ptr_app_info->hsignature_event)
+			SetEvent (ptr_app_info->hsignature_event);
 	}
 
 	_r_queuedlock_releaseexclusive (&lock_cache_information);
 }
 
-// atomically reads the persisted signature cache fields; the returned string
-// is referenced and must be dereferenced by the caller
-BOOLEAN _app_getfilesignaturecache (
-	_In_ ULONG app_hash,
-	_Out_opt_ PR_STRING_PTR out_signature,
-	_Out_opt_ PLONG64 out_size,
-	_Out_opt_ PLONG64 out_mtime
+static BOOLEAN _app_signature_verify_ex (
+	_In_ PITEM_APP_INFO ptr_app_info,
+	_In_ BOOLEAN is_worker,
+	_In_ ULONG expected_generation,
+	_Out_opt_ PR_STRING_PTR out_signature
 )
 {
-	PITEM_APP_INFO ptr_app_info;
-	BOOLEAN is_cached = FALSE;
+	HANDLE hfile;
+	HANDLE hwait;
+	FILE_IDENTITY identity;
+	PR_STRING result;
+	LONG64 now;
+	ULONGLONG start_tick;
+	ULONG generation;
+	BOOLEAN is_identity_ready;
+	BOOLEAN is_stale_probe;
+	BOOLEAN is_unsigned;
+	BOOLEAN is_known;
+	NTSTATUS status;
 
 	if (out_signature)
 		*out_signature = NULL;
 
-	_r_queuedlock_acquireshared (&lock_cache_information);
+	if (!_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+		return FALSE;
 
-	ptr_app_info = (PITEM_APP_INFO)_r_obj_findhashtablepointer (cache_information, app_hash);
+	start_tick = GetTickCount64 ();
 
-	if (ptr_app_info)
+	while (TRUE)
 	{
-		if (ptr_app_info->is_signature_cached && ptr_app_info->sig_file_size != 0 && ptr_app_info->sig_file_mtime != 0)
+		if (!_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+			return FALSE;
+
+		now = _r_unixtime_now ();
+		hfile = NULL;
+		is_identity_ready = FALSE;
+		is_stale_probe = FALSE;
+
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		if (is_worker)
 		{
-			if (out_signature && ptr_app_info->signature_info)
-				*out_signature = _r_obj_reference (ptr_app_info->signature_info);
+			if (ptr_app_info->signature_generation != expected_generation ||
+				ptr_app_info->signature_state != SIGNATURE_QUEUED)
+			{
+				_r_queuedlock_releaseexclusive (&lock_cache_information);
 
-			if (out_size)
-				*out_size = ptr_app_info->sig_file_size;
-
-			if (out_mtime)
-				*out_mtime = ptr_app_info->sig_file_mtime;
-
-			is_cached = TRUE;
+				return FALSE;
+			}
 		}
 
-		_r_obj_dereference (ptr_app_info);
+		if (ptr_app_info->signature_state == SIGNATURE_VERIFYING)
+		{
+			if (!ptr_app_info->hsignature_event)
+				ptr_app_info->hsignature_event = CreateEventW (NULL, TRUE, FALSE, NULL);
+
+			hwait = ptr_app_info->hsignature_event;
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+			{
+				ULONGLONG elapsed = GetTickCount64 () - start_tick;
+
+				if (elapsed >= (SIGNATURE_WAIT_TIMEOUT + 500))
+					return FALSE;
+
+				if (hwait)
+				{
+					if (WaitForSingleObject (hwait, (DWORD)((SIGNATURE_WAIT_TIMEOUT + 500) - elapsed)) != WAIT_OBJECT_0)
+						return FALSE;
+				}
+				else
+				{
+					_r_sys_sleep (25);
+				}
+			}
+
+			continue;
+		}
+
+		if ((ptr_app_info->signature_state == SIGNATURE_SIGNED || ptr_app_info->signature_state == SIGNATURE_UNSIGNED) &&
+			(ptr_app_info->signature_checked_time != 0) &&
+			(now - ptr_app_info->signature_checked_time) <= SIGNATURE_CACHE_TTL)
+		{
+			if (out_signature && ptr_app_info->signature_state == SIGNATURE_SIGNED && ptr_app_info->signature_info)
+				*out_signature = _r_obj_reference (ptr_app_info->signature_info);
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+			return TRUE;
+		}
+
+		if (ptr_app_info->signature_state == SIGNATURE_ERROR &&
+			ptr_app_info->signature_retry_time > now)
+		{
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+			return FALSE;
+		}
+
+		if (ptr_app_info->signature_state == SIGNATURE_UNKNOWN ||
+			ptr_app_info->signature_state == SIGNATURE_ERROR ||
+			ptr_app_info->signature_state == SIGNATURE_QUEUED)
+		{
+			ptr_app_info->signature_state = SIGNATURE_VERIFYING;
+			ptr_app_info->is_signature_queued = 0;
+			ptr_app_info->signature_checked_time = 0;
+			ptr_app_info->has_signature_identity = FALSE;
+
+			if (ptr_app_info->signature_info)
+				_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+
+			if (!ptr_app_info->hsignature_event)
+				ptr_app_info->hsignature_event = CreateEventW (NULL, TRUE, FALSE, NULL);
+			else
+				ResetEvent (ptr_app_info->hsignature_event);
+
+			generation = ptr_app_info->signature_generation;
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+		}
+		else
+		{
+			// terminal state with expired cache: probe identity before re-verifying
+			is_stale_probe = TRUE;
+			generation = ptr_app_info->signature_generation;
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+		}
+
+		status = _r_fs_openfile (
+			&ptr_app_info->path->sr,
+			GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_DELETE | FILE_SHARE_WRITE,
+			0,
+			FALSE,
+			&hfile
+		);
+
+		if (NT_SUCCESS (status))
+			is_identity_ready = _app_get_file_identity (hfile, &identity);
+
+		if (!NT_SUCCESS (status) || !is_identity_ready)
+		{
+			if (hfile)
+				NtClose (hfile);
+
+			if (is_stale_probe)
+			{
+				_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+				if (ptr_app_info->signature_generation == generation &&
+					(ptr_app_info->signature_state == SIGNATURE_SIGNED || ptr_app_info->signature_state == SIGNATURE_UNSIGNED))
+				{
+					ptr_app_info->signature_state = SIGNATURE_ERROR;
+					ptr_app_info->signature_retry_time = now + SIGNATURE_RETRY_TIMEOUT;
+					ptr_app_info->signature_checked_time = 0;
+					ptr_app_info->has_signature_identity = FALSE;
+
+					if (ptr_app_info->signature_info)
+						_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+
+					if (ptr_app_info->hsignature_event)
+						SetEvent (ptr_app_info->hsignature_event);
+				}
+
+				_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+				_app_signature_notify_ui (ptr_app_info);
+
+			}
+			else
+			{
+				_app_signature_set_error (ptr_app_info, generation, now);
+				_app_signature_notify_ui (ptr_app_info);
+			}
+
+			return FALSE;
+		}
+
+		if (is_stale_probe)
+		{
+			_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+			if (ptr_app_info->signature_state == SIGNATURE_VERIFYING)
+			{
+				_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+				NtClose (hfile);
+
+				continue;
+			}
+
+			if (ptr_app_info->signature_generation != generation)
+			{
+				_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+				NtClose (hfile);
+
+				continue;
+			}
+
+			if ((ptr_app_info->signature_state == SIGNATURE_SIGNED || ptr_app_info->signature_state == SIGNATURE_UNSIGNED) &&
+				ptr_app_info->has_signature_identity &&
+				_app_file_identity_equal (&identity, &ptr_app_info->signature_identity))
+			{
+				ptr_app_info->signature_checked_time = now;
+
+				if (out_signature && ptr_app_info->signature_state == SIGNATURE_SIGNED && ptr_app_info->signature_info)
+					*out_signature = _r_obj_reference (ptr_app_info->signature_info);
+
+				_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+				NtClose (hfile);
+
+				return TRUE;
+			}
+
+			ptr_app_info->signature_state = SIGNATURE_VERIFYING;
+			ptr_app_info->is_signature_queued = 0;
+			ptr_app_info->signature_checked_time = 0;
+			ptr_app_info->has_signature_identity = FALSE;
+
+			if (ptr_app_info->signature_info)
+				_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+
+			if (!ptr_app_info->hsignature_event)
+				ptr_app_info->hsignature_event = CreateEventW (NULL, TRUE, FALSE, NULL);
+			else
+				ResetEvent (ptr_app_info->hsignature_event);
+
+			generation = ptr_app_info->signature_generation;
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+		}
+
+		is_known = _app_signature_query (ptr_app_info, hfile, &result, &is_unsigned);
+
+		{
+			FILE_IDENTITY identity_after;
+
+			// the file must not change while we verify it
+			if (!_app_get_file_identity (hfile, &identity_after) ||
+				!_app_file_identity_equal (&identity, &identity_after))
+			{
+				if (result)
+					_r_obj_dereference (result);
+
+				NtClose (hfile);
+
+				_app_signature_set_error (ptr_app_info, generation, _r_unixtime_now ());
+				_app_signature_notify_ui (ptr_app_info);
+
+				return FALSE;
+			}
+		}
+
+		now = _r_unixtime_now ();
+
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		if (ptr_app_info->signature_generation != generation)
+		{
+			if (ptr_app_info->signature_state == SIGNATURE_VERIFYING)
+				ptr_app_info->signature_state = SIGNATURE_UNKNOWN;
+
+			ptr_app_info->is_signature_queued = 0;
+
+			if (ptr_app_info->hsignature_event)
+				SetEvent (ptr_app_info->hsignature_event);
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+			if (result)
+				_r_obj_dereference (result);
+
+			NtClose (hfile);
+
+			if ((GetTickCount64 () - start_tick) >= (SIGNATURE_WAIT_TIMEOUT + 500))
+				return FALSE;
+
+			continue;
+		}
+
+		ptr_app_info->signature_state = result ? SIGNATURE_SIGNED : (is_known && is_unsigned ? SIGNATURE_UNSIGNED : SIGNATURE_ERROR);
+		ptr_app_info->signature_identity = identity;
+		ptr_app_info->has_signature_identity = TRUE;
+		ptr_app_info->signature_checked_time = now;
+		ptr_app_info->signature_retry_time = is_known ? 0 : (now + SIGNATURE_RETRY_TIMEOUT);
+
+		_r_obj_movereference ((PVOID_PTR)&ptr_app_info->signature_info, result);
+
+		if (out_signature && ptr_app_info->signature_state == SIGNATURE_SIGNED && ptr_app_info->signature_info)
+			*out_signature = _r_obj_reference (ptr_app_info->signature_info);
+
+		if (ptr_app_info->hsignature_event)
+			SetEvent (ptr_app_info->hsignature_event);
+
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		NtClose (hfile);
+
+		_app_signature_notify_ui (ptr_app_info);
+
+		return is_known;
 	}
+}
+
+VOID NTAPI _app_queue_signatureinfo (
+	_In_ PVOID arglist
+)
+{
+	PSIGNATURE_WORK work = (PSIGNATURE_WORK)arglist;
+	PITEM_APP_INFO ptr_app_info;
+
+	if (!work)
+		return;
+
+	ptr_app_info = work->ptr_app_info;
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	if (ptr_app_info->signature_generation != work->generation)
+	{
+		// superseded by invalidation or a new generation
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		_app_signature_request (work->app_hash);
+
+		_r_obj_dereference (ptr_app_info);
+
+		_r_mem_free (work);
+
+		return;
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+	if (work->is_refresh)
+		_app_signature_verify_ex (ptr_app_info, FALSE, 0, NULL);
+	else
+		_app_signature_verify_ex (ptr_app_info, TRUE, work->generation, NULL);
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	if (ptr_app_info->signature_generation == work->generation)
+	{
+		ptr_app_info->is_signature_queued = 0;
+
+		if (ptr_app_info->signature_state == SIGNATURE_QUEUED)
+			ptr_app_info->signature_state = SIGNATURE_UNKNOWN;
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+	_app_signature_request (work->app_hash);
+
+	_r_obj_dereference (ptr_app_info);
+
+	_r_mem_free (work);
+}
+
+ENUM_SIGNATURE_STATE _app_getsignaturestate (
+	_In_ ULONG app_hash
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+	ENUM_SIGNATURE_STATE state = SIGNATURE_UNKNOWN;
+
+	if (!_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+		return SIGNATURE_UNKNOWN;
+
+	ptr_app_info = _app_getappinfobyhash2 (app_hash);
+
+	if (!ptr_app_info)
+		return SIGNATURE_UNKNOWN;
+
+	_r_queuedlock_acquireshared (&lock_cache_information);
+
+	state = ptr_app_info->signature_state;
 
 	_r_queuedlock_releaseshared (&lock_cache_information);
 
-	return is_cached;
+	_r_obj_dereference (ptr_app_info);
+
+	return state;
+}
+
+BOOLEAN _app_signature_request (
+	_In_ ULONG app_hash
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+	PSIGNATURE_WORK work;
+	ENUM_SIGNATURE_STATE state;
+	LONG64 now;
+	BOOLEAN is_needed = FALSE;
+	BOOLEAN is_refresh = FALSE;
+
+	if (!_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
+		return FALSE;
+
+	ptr_app_info = _app_signature_get_appinfo (app_hash);
+
+	if (!ptr_app_info)
+		return FALSE;
+
+	now = _r_unixtime_now ();
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	state = ptr_app_info->signature_state;
+
+	if (state == SIGNATURE_QUEUED || state == SIGNATURE_VERIFYING)
+	{
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		_r_obj_dereference (ptr_app_info);
+
+		return TRUE;
+	}
+
+	if (ptr_app_info->is_signature_queued)
+	{
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		_r_obj_dereference (ptr_app_info);
+
+		return TRUE;
+	}
+
+	if (state == SIGNATURE_UNKNOWN)
+	{
+		is_needed = TRUE;
+	}
+	else if (state == SIGNATURE_ERROR)
+	{
+		is_needed = (ptr_app_info->signature_retry_time <= now);
+	}
+	else // SIGNATURE_SIGNED / SIGNATURE_UNSIGNED
+	{
+		if (ptr_app_info->signature_checked_time == 0 ||
+			(now - ptr_app_info->signature_checked_time) > SIGNATURE_CACHE_TTL)
+		{
+			is_needed = TRUE;
+			is_refresh = TRUE;
+		}
+	}
+
+	if (is_needed)
+	{
+		work = (PSIGNATURE_WORK)_r_mem_allocate (sizeof (SIGNATURE_WORK));
+
+		if (work)
+		{
+			ptr_app_info->is_signature_queued = 1;
+
+			if (!is_refresh)
+				ptr_app_info->signature_state = SIGNATURE_QUEUED;
+
+			work->ptr_app_info = (PITEM_APP_INFO)_r_obj_reference (ptr_app_info);
+			work->app_hash = app_hash;
+			work->generation = ptr_app_info->signature_generation;
+			work->is_refresh = is_refresh;
+
+			_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+			_r_workqueue_queueitem (&signature_queue, &_app_queue_signatureinfo, work);
+
+			_r_obj_dereference (ptr_app_info);
+
+			return TRUE;
+		}
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+	_r_obj_dereference (ptr_app_info);
+
+	return FALSE;
+}
+
+VOID _app_signature_invalidate (
+	_In_ ULONG app_hash
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+
+	ptr_app_info = _app_getappinfobyhash2 (app_hash);
+
+	if (!ptr_app_info)
+		return;
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	ptr_app_info->signature_generation += 1;
+	ptr_app_info->signature_checked_time = 0;
+	ptr_app_info->signature_retry_time = 0;
+	ptr_app_info->has_signature_identity = FALSE;
+	ptr_app_info->is_signature_queued = 0;
+
+	if (ptr_app_info->signature_info)
+		_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+
+	if (ptr_app_info->signature_state != SIGNATURE_VERIFYING)
+		ptr_app_info->signature_state = SIGNATURE_UNKNOWN;
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+	_r_obj_dereference (ptr_app_info);
+}
+
+VOID _app_signature_reset_all (
+	VOID
+)
+{
+	PITEM_APP_INFO ptr_app_info = NULL;
+	ULONG_PTR enum_key = 0;
+
+	if (!cache_information)
+		return;
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	while (_r_obj_enumhashtablepointer (cache_information, (PVOID_PTR)&ptr_app_info, NULL, &enum_key))
+	{
+		if (!ptr_app_info)
+			continue;
+
+		ptr_app_info->signature_generation += 1;
+		ptr_app_info->signature_checked_time = 0;
+		ptr_app_info->signature_retry_time = 0;
+		ptr_app_info->has_signature_identity = FALSE;
+		ptr_app_info->is_signature_queued = 0;
+
+		if (ptr_app_info->signature_info)
+			_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+
+		if (ptr_app_info->signature_state != SIGNATURE_VERIFYING)
+			ptr_app_info->signature_state = SIGNATURE_UNKNOWN;
+	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+}
+
+BOOLEAN _app_signature_verify_sync (
+	_In_ ULONG app_hash,
+	_Out_opt_ PR_STRING_PTR out_signature
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+	BOOLEAN is_known = FALSE;
+
+	if (out_signature)
+		*out_signature = NULL;
+
+	ptr_app_info = _app_signature_get_appinfo (app_hash);
+
+	if (!ptr_app_info)
+		return FALSE;
+
+	is_known = _app_signature_verify_ex (ptr_app_info, FALSE, 0, out_signature);
+
+	_r_obj_dereference (ptr_app_info);
+
+	return is_known;
 }
 
 VOID _app_getfileversioninfo (
@@ -1812,9 +2580,14 @@ VOID _app_fileloggingenable ()
 typedef struct _MONITOR_CHANGEDAPP
 {
 	PITEM_APP ptr_app;
-	PR_STRING hash; // NULL = only refresh the size/mtime baseline (content unchanged)
-	LONG64 file_size;
-	LONG64 file_mtime;
+
+	PR_STRING hash; // NULL = only refresh the baseline (content unchanged)
+	PR_ARRAY destroy_guids;
+
+	FILE_IDENTITY identity;
+
+	ULONG app_hash;
+	ENUM_TYPE_DATA type;
 } MONITOR_CHANGEDAPP, *PMONITOR_CHANGEDAPP;
 
 static VOID NTAPI _monitor_changedapp_cleanup (
@@ -1828,7 +2601,12 @@ static VOID NTAPI _monitor_changedapp_cleanup (
 		if (item->hash)
 			_r_obj_dereference (item->hash);
 
-		_r_obj_dereference (item->ptr_app);
+		if (item->destroy_guids)
+			_r_obj_dereference (item->destroy_guids);
+
+		// item->ptr_app is always initialized for queued items
+		if (item->ptr_app)
+			_r_obj_dereference (item->ptr_app);
 
 		_r_mem_free (item);
 	}
@@ -1838,19 +2616,34 @@ VOID NTAPI _app_timercallback (
 	_In_opt_ PVOID context
 )
 {
-	PITEM_APP ptr_app = NULL;
+	PITEM_APP ptr_app;
+	PITEM_APP ptr_check;
+	HWND hwnd;
 	PR_STRING string;
-	PR_LIST updates = NULL;
+	PR_STRING current_hash;
+	PR_LIST scan_list;
+	PR_LIST updates;
 	PMONITOR_CHANGEDAPP item;
 	HANDLE hfile;
-	FILETIME write_time = {0};
-	LONG64 file_size = 0, file_mtime = 0;
-	ULONG_PTR enum_key, update_idx;
+	FILE_IDENTITY identity;
+	ULONG_PTR enum_key;
+	ULONG_PTR list_idx;
+	BOOLEAN is_present;
 	BOOLEAN is_disabled;
+	BOOLEAN is_same;
+	BOOLEAN is_baseline_same;
 	NTSTATUS status;
+
+	UNREFERENCED_PARAMETER (context);
 
 	while (TRUE)
 	{
+		if (hmonitor_stop_event && _r_sys_waitforsingleobject (hmonitor_stop_event, 0) == STATUS_WAIT_0)
+			break;
+
+		scan_list = _r_obj_createlist (0x10, &_r_obj_dereference);
+		updates = NULL;
+
 		_r_queuedlock_acquireshared (&lock_apps);
 
 		enum_key = 0;
@@ -1860,48 +2653,95 @@ VOID NTAPI _app_timercallback (
 			if (!ptr_app->hash || !_app_isappvalidbinary (ptr_app->real_path) || !_app_isappused (ptr_app))
 				continue;
 
-			// probe file size/write-time first; the expensive full hash runs only
-			// when the binary actually changed or the baseline is not established
+			_r_obj_addlistitem (scan_list, _r_obj_reference (ptr_app));
+		}
+
+		_r_queuedlock_releaseshared (&lock_apps);
+
+		for (list_idx = 0; list_idx < _r_obj_getlistsize (scan_list); list_idx++)
+		{
+			ptr_app = (PITEM_APP)_r_obj_getlistitem (scan_list, list_idx);
+
+			if (!ptr_app || !ptr_app->real_path)
+				continue;
+
+			if (hmonitor_stop_event && _r_sys_waitforsingleobject (hmonitor_stop_event, 0) == STATUS_WAIT_0)
+				break;
+
 			status = _r_fs_openfile (&ptr_app->real_path->sr, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE | FILE_SHARE_WRITE, 0, FALSE, &hfile);
 
 			if (!NT_SUCCESS (status))
 				continue;
 
-			status = _r_fs_getsize2 (NULL, hfile, &file_size);
+			if (!_app_get_file_identity (hfile, &identity))
+			{
+				NtClose (hfile);
 
-			if (NT_SUCCESS (status))
-				status = _r_fs_gettimestamp (hfile, NULL, NULL, &write_time);
+				continue;
+			}
+
+			_r_queuedlock_acquireshared (&lock_apps);
+
+			is_baseline_same = ptr_app->has_monitor_baseline && _app_file_identity_equal (&identity, &ptr_app->monitor_identity);
+
+			_r_queuedlock_releaseshared (&lock_apps);
+
+			if (is_baseline_same)
+			{
+				NtClose (hfile);
+
+				continue;
+			}
+
+			// fingerprint changed: compute the content hash using the same handle
+			{
+				FILE_IDENTITY identity_after;
+
+				status = _r_crypt_getfilehash (BCRYPT_SHA256_ALGORITHM, NULL, hfile, &string);
+
+				if (NT_SUCCESS (status))
+				{
+					// the file must not change while we compute its hash
+					if (!_app_get_file_identity (hfile, &identity_after) ||
+						!_app_file_identity_equal (&identity, &identity_after))
+					{
+						_r_obj_dereference (string);
+
+						NtClose (hfile);
+
+						continue;
+					}
+				}
+			}
 
 			NtClose (hfile);
 
 			if (!NT_SUCCESS (status))
-				continue;
-
-			file_mtime = ((LONG64)write_time.dwHighDateTime << 32) | write_time.dwLowDateTime;
-
-			// baseline matches: the binary is untouched since the last scan
-			if (ptr_app->monitor_file_size == file_size && ptr_app->monitor_file_mtime == file_mtime)
-				continue;
-
-			status = _r_crypt_getfilehash (BCRYPT_SHA256_ALGORITHM, &ptr_app->real_path->sr, NULL, &string);
-
-			if (!NT_SUCCESS (status))
 				continue; // keep the old baseline and retry on the next scan
 
-			// the write is not atomic and would race other shared readers, collect the
-			// changed entries and defer the actual update to the exclusive phase below
+			_r_queuedlock_acquireshared (&lock_apps);
+
+			current_hash = ptr_app->hash ? _r_obj_reference (ptr_app->hash) : NULL;
+
+			_r_queuedlock_releaseshared (&lock_apps);
+
+			is_same = (current_hash && _r_str_isequal (&current_hash->sr, &string->sr, TRUE));
+
+			if (current_hash)
+				_r_obj_dereference (current_hash);
+
 			item = (PMONITOR_CHANGEDAPP)_r_mem_allocatesafe (sizeof (MONITOR_CHANGEDAPP));
 
 			if (item)
 			{
 				item->ptr_app = (PITEM_APP)_r_obj_reference (ptr_app);
-				item->file_size = file_size;
-				item->file_mtime = file_mtime;
+				item->identity = identity;
+				item->destroy_guids = NULL;
+				item->app_hash = ptr_app->app_hash;
+				item->type = ptr_app->type;
 
-				if (_r_str_isequal (&ptr_app->hash->sr, &string->sr, TRUE))
+				if (is_same)
 				{
-					// metadata changed but the content is identical (rewritten in place),
-					// refresh the baseline without disabling anything
 					_r_obj_dereference (string);
 
 					item->hash = NULL;
@@ -1920,61 +2760,122 @@ VOID NTAPI _app_timercallback (
 			{
 				_r_obj_dereference (string);
 			}
-
-			if (hmonitor_stop_event && _r_sys_waitforsingleobject (hmonitor_stop_event, 0) == STATUS_WAIT_0)
-				break;
 		}
 
-		_r_queuedlock_releaseshared (&lock_apps);
+		_r_obj_dereference (scan_list);
 
 		if (updates)
 		{
-			for (update_idx = 0; update_idx < _r_obj_getlistsize (updates); update_idx++)
+			for (list_idx = 0; list_idx < _r_obj_getlistsize (updates); list_idx++)
 			{
-				item = (PMONITOR_CHANGEDAPP)_r_obj_getlistitem (updates, update_idx);
+				item = (PMONITOR_CHANGEDAPP)_r_obj_getlistitem (updates, list_idx);
 
-				// minimal write window: shared readers may not observe a torn hash while
-				// is_enabled flips, so the fields are updated under the exclusive lock
+				if (!item)
+					continue;
+
 				_r_queuedlock_acquireexclusive (&lock_apps);
 
-				item->ptr_app->monitor_file_size = item->file_size;
-				item->ptr_app->monitor_file_mtime = item->file_mtime;
+				ptr_check = (PITEM_APP)_r_obj_findhashtablepointer (apps_table, item->app_hash);
+
+				is_present = (ptr_check && ptr_check == item->ptr_app);
+
+				if (ptr_check)
+					_r_obj_dereference (ptr_check);
 
 				is_disabled = FALSE;
 
-				if (item->hash)
+				if (is_present)
 				{
-					_r_obj_movereference ((PVOID_PTR)&item->ptr_app->hash, item->hash);
+					BOOLEAN is_apply = TRUE;
 
-					item->hash = NULL;
+					if (item->hash && !_r_obj_isempty (item->ptr_app->guids))
+					{
+						item->destroy_guids = _r_obj_createarray (sizeof (GUID), _r_obj_getarraysize (item->ptr_app->guids), NULL);
 
-					item->ptr_app->is_enabled = FALSE;
+						if (item->destroy_guids)
+							_r_obj_addarrayitems (item->destroy_guids, item->ptr_app->guids->items, item->ptr_app->guids->count);
+						else
+							is_apply = FALSE;
+					}
 
-					is_disabled = TRUE;
+					if (is_apply)
+					{
+						item->ptr_app->monitor_identity = item->identity;
+						item->ptr_app->has_monitor_baseline = TRUE;
+
+						if (item->hash)
+						{
+							_r_obj_movereference ((PVOID_PTR)&item->ptr_app->hash, item->hash);
+
+							item->hash = NULL;
+
+							item->ptr_app->is_enabled = FALSE;
+
+							if (item->destroy_guids)
+								_r_obj_cleararray (item->ptr_app->guids);
+
+							is_disabled = TRUE;
+						}
+					}
 				}
 
 				_r_queuedlock_releaseexclusive (&lock_apps);
 
-				// the heavy work of _app_setappinfo (INFO_DISABLE) is done outside the lock,
-				// same discipline as _app_timer_reset
 				if (is_disabled)
 				{
-					_wfp_destroyfilters_array (_wfp_getenginehandle (), item->ptr_app->guids, DBG_ARG);
+					if (item->destroy_guids)
+					{
+						if (_wfp_isfiltersinstalled ())
+							_wfp_destroyfilters_array (_wfp_getenginehandle (), item->destroy_guids, DBG_ARG);
 
-					_app_listview_updateitemby_param (_r_app_gethwnd (), item->ptr_app->app_hash, TRUE);
+						_r_obj_dereference (item->destroy_guids);
+
+						item->destroy_guids = NULL;
+					}
+
+					_app_signature_invalidate (item->app_hash);
+
+					hwnd = _r_app_gethwnd ();
+
+					if (hwnd)
+						PostMessageW (hwnd, WM_UPDATEAPPITEM, (WPARAM)item->app_hash, (LPARAM)_app_listview_getbytype (item->type));
 				}
 			}
 
 			_r_obj_dereference (updates);
-
-			// the outer loop re-enters the shared scan, reset so a fresh work list
-			// is created on the next cycle instead of using the freed one
-			updates = NULL;
 		}
 
 		if (hmonitor_stop_event && _r_sys_waitforsingleobject (hmonitor_stop_event, _r_calc_minutes2milliseconds (10)) == STATUS_WAIT_0)
 			break;
 	}
+}
+
+VOID _app_refreshfileinformation (
+	_In_ PR_STRING path,
+	_In_ ULONG app_hash,
+	_In_ ENUM_TYPE_DATA type,
+	_In_ INT listview_id
+)
+{
+	PITEM_APP_INFO ptr_app_info;
+
+	ptr_app_info = _app_getappinfobyhash2 (app_hash);
+
+	if (ptr_app_info)
+	{
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		ptr_app_info->is_loaded = FALSE;
+
+		if (ptr_app_info->is_queued)
+			ptr_app_info->is_refresh_pending = 1;
+
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		_r_obj_dereference (ptr_app_info);
+	}
+
+	_app_getfileinformation (path, app_hash, type, listview_id);
 }
 
 VOID _app_getfileinformation (
@@ -1991,16 +2892,7 @@ VOID _app_getfileinformation (
 
 	ptr_app_info = _app_getappinfobyhash2 (app_hash);
 
-	if (ptr_app_info)
-	{
-		// all information are already set!
-		if (ptr_app_info->is_loaded)
-		{
-			_r_obj_dereference (ptr_app_info);
-			return;
-		}
-	}
-	else
+	if (!ptr_app_info)
 	{
 		ptr_app_info = (PITEM_APP_INFO)_r_obj_allocate (sizeof (ITEM_APP_INFO), &_app_dereferenceappinfo);
 
@@ -2017,10 +2909,21 @@ VOID _app_getfileinformation (
 	// check for binary path is valid
 	if (_app_isappvalidbinary (path))
 	{
-		// single in-flight item per app: the worker resets is_queued on every
-		// exit path, so a failed lookup is eligible to be queued again later
-		if (_InterlockedCompareExchange (&ptr_app_info->is_queued, 1, 0) == 0)
+		BOOLEAN is_queue;
+
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		is_queue = (!ptr_app_info->is_loaded && ptr_app_info->is_queued == 0);
+
+		if (is_queue)
+			ptr_app_info->is_queued = 1;
+
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		if (is_queue)
 		{
+			// single in-flight item per app: the worker clears is_queued on exit
+			// and re-queues itself when a refresh arrived in the meantime
 			_r_workqueue_queueitem (&file_queue, &_app_queue_fileinformation, ptr_app_info);
 		}
 		else
@@ -2061,13 +2964,21 @@ VOID NTAPI _app_queue_fileinformation (
 	HANDLE hfile;
 	HWND hwnd;
 	NTSTATUS status;
+	BOOLEAN is_loaded;
 
 	ptr_app_info = (PITEM_APP_INFO)arglist;
 
-	if (ptr_app_info->is_loaded)
-	{
-		_InterlockedExchange (&ptr_app_info->is_queued, 0);
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
 
+	is_loaded = ptr_app_info->is_loaded;
+
+	if (is_loaded)
+		ptr_app_info->is_queued = 0;
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+	if (is_loaded)
+	{
 		_r_obj_dereference (ptr_app_info);
 		return;
 	}
@@ -2081,7 +2992,12 @@ VOID NTAPI _app_queue_fileinformation (
 		if (status != STATUS_OBJECT_NAME_NOT_FOUND && status != STATUS_OBJECT_PATH_NOT_FOUND && status != STATUS_ACCESS_DENIED)
 			_r_log (LOG_LEVEL_ERROR, NULL, L"_r_fs_openfile", ptr_app_info->path->buffer, status);
 
-		_InterlockedExchange (&ptr_app_info->is_queued, 0); // allow a later retry
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		ptr_app_info->is_queued = 0; // allow a later retry
+		ptr_app_info->is_refresh_pending = 0;
+
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
 
 		_r_obj_dereference (ptr_app_info);
 		return;
@@ -2089,10 +3005,6 @@ VOID NTAPI _app_queue_fileinformation (
 
 	// query app icon
 	_app_getfileicon (ptr_app_info);
-
-	// query certificate information
-	if (_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
-		_app_verifysignatureinfo (ptr_app_info, hfile);
 
 	// query version info
 	_app_getfileversioninfo (ptr_app_info);
@@ -2105,13 +3017,35 @@ VOID NTAPI _app_queue_fileinformation (
 	if (hwnd && _r_wnd_isvisible (hwnd, FALSE) && ptr_app_info->listview_id != 0)
 		_app_listview_queueredraw (hwnd, ptr_app_info->listview_id);
 
-	ptr_app_info->is_loaded = TRUE;
+	NtClose (hfile);
 
-	_InterlockedExchange (&ptr_app_info->is_queued, 0);
+	{
+		BOOLEAN is_requeue = FALSE;
+
+		_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+		ptr_app_info->is_loaded = TRUE;
+		ptr_app_info->is_queued = 0;
+
+		if (ptr_app_info->is_refresh_pending)
+		{
+			ptr_app_info->is_refresh_pending = 0;
+			ptr_app_info->is_loaded = FALSE;
+			ptr_app_info->is_queued = 1;
+
+			is_requeue = TRUE;
+		}
+
+		_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+		if (is_requeue)
+		{
+			_r_workqueue_queueitem (&file_queue, &_app_queue_fileinformation, ptr_app_info);
+			return;
+		}
+	}
 
 	_r_obj_dereference (ptr_app_info);
-
-	NtClose (hfile);
 }
 
 VOID NTAPI _app_queue_notifyinformation (
@@ -2120,14 +3054,11 @@ VOID NTAPI _app_queue_notifyinformation (
 {
 	PR_STRING address_str, host_str = NULL, signature_str = NULL;
 	PITEM_NOTIFYINFO ptr_info;
-	PITEM_APP_INFO ptr_app_info;
 	PITEM_CONTEXT context;
 	PITEM_LOG ptr_log;
 	HWND hnotify;
-	HANDLE hfile;
 	HICON hicon;
-	ULONG attempts = 6;
-	NTSTATUS status;
+	BOOLEAN is_known = FALSE;
 
 	context = (PITEM_CONTEXT)arglist;
 
@@ -2143,45 +3074,30 @@ VOID NTAPI _app_queue_notifyinformation (
 	// query signature
 	if (_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
 	{
-		ptr_app_info = _app_getappinfobyhash2 (ptr_log->app_hash);
+		is_known = _app_signature_verify_sync (ptr_log->app_hash, &signature_str);
 
-		if (ptr_app_info)
+		if (!signature_str)
 		{
-			if (_app_isappvalidbinary (ptr_app_info->path))
-			{
-				status = _r_fs_openfile (&ptr_app_info->path->sr, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE | FILE_SHARE_WRITE, 0, FALSE, &hfile);
+			ENUM_SIGNATURE_STATE signature_state = _app_getsignaturestate (ptr_log->app_hash);
+			ULONG string_id;
 
-				if (NT_SUCCESS (status))
-				{
-					_app_verifysignatureinfo (ptr_app_info, hfile);
+			if (signature_state == SIGNATURE_QUEUED || signature_state == SIGNATURE_VERIFYING)
+				string_id = IDS_SIGN_VERIFYING;
+			else if (signature_state == SIGNATURE_UNSIGNED)
+				string_id = IDS_SIGN_UNSIGNED;
+			else
+				string_id = IDS_SIGN_ERROR;
 
-					NtClose (hfile);
-				}
-			}
-
-			_r_obj_dereference (ptr_app_info);
+			_r_obj_movereference ((PVOID_PTR)&signature_str, _r_locale_getstring_ex (string_id));
 		}
+	}
+	else
+	{
+		_r_obj_movereference ((PVOID_PTR)&signature_str, _r_locale_getstring_ex (IDS_SIGN_UNSIGNED));
 	}
 
 	// query file icon
 	hicon = _app_icons_getsafeapp_hicon (ptr_log->app_hash);
-
-	// query signature information
-	do
-	{
-		if (!_app_getappinfoparam2 (ptr_log->app_hash, 0, INFO_SIGNATURE_STRING, &signature_str, sizeof (PR_STRING)))
-		{
-			_r_sys_sleep (250); // wait
-		}
-		else
-		{
-			break;
-		}
-	}
-	while (--attempts);
-
-	if (!signature_str)
-		_r_obj_movereference ((PVOID_PTR)&signature_str, _r_locale_getstring_ex (IDS_SIGN_UNSIGNED));
 
 	// query address string
 	address_str = _app_formataddress (ptr_log->af, ptr_log->protocol, &ptr_log->remote_addr, 0, FMTADDR_USE_PROTOCOL);

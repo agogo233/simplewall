@@ -294,6 +294,32 @@ typedef struct _ITEM_LOG
 	BOOLEAN is_allow;
 } ITEM_LOG, *PITEM_LOG;
 
+typedef struct _FILE_IDENTITY
+{
+	UINT64 volume_serial;
+	UINT64 file_id_low;
+	UINT64 file_id_high;
+	UINT64 creation_time;
+	UINT64 last_write_time;
+	UINT64 change_time;
+	UINT64 file_usn;
+
+	LONG64 file_size;
+
+	BOOLEAN has_file_id;
+	BOOLEAN has_usn;
+} FILE_IDENTITY, *PFILE_IDENTITY;
+
+typedef enum _ENUM_SIGNATURE_STATE
+{
+	SIGNATURE_UNKNOWN = 0,
+	SIGNATURE_QUEUED,
+	SIGNATURE_VERIFYING,
+	SIGNATURE_SIGNED,
+	SIGNATURE_UNSIGNED,
+	SIGNATURE_ERROR
+} ENUM_SIGNATURE_STATE;
+
 typedef struct _ITEM_APP
 {
 	PR_ARRAY guids;
@@ -316,8 +342,8 @@ typedef struct _ITEM_APP
 
 	// runtime only, not saved: file monitor baseline, so an unchanged binary is
 	// never re-hashed; zeroed on profile (re)load to rebuild the baseline
-	LONG64 monitor_file_size;
-	LONG64 monitor_file_mtime;
+	FILE_IDENTITY monitor_identity;
+	BOOLEAN has_monitor_baseline;
 
 	ULONG app_hash;
 
@@ -363,14 +389,22 @@ typedef struct _ITEM_APP_INFO
 
 	BOOLEAN is_loaded;
 
-	// runtime only, persisted as sig_* attributes: cached signature validity keys,
-	// the verification is skipped while both values match the on-disk binary
-	LONG64 sig_file_size;
-	LONG64 sig_file_mtime;
-	BOOLEAN is_signature_cached;
+	// a refresh was requested while a file_queue item was still in flight
+	volatile LONG is_refresh_pending;
 
-	// deduplicates in-flight file_queue items; cleared by the worker on every exit path
+	// runtime only signature verification state, never persisted to profile
+	ENUM_SIGNATURE_STATE signature_state;
+	FILE_IDENTITY signature_identity;
+	LONG64 signature_checked_time;
+	LONG64 signature_retry_time;
+	HANDLE hsignature_event;
+
+	ULONG signature_generation;
+	BOOLEAN has_signature_identity;
+
+	// deduplicates in-flight file_queue/signature_queue items
 	volatile LONG is_queued;
+	volatile LONG is_signature_queued;
 } ITEM_APP_INFO, *PITEM_APP_INFO;
 
 typedef struct _ITEM_FILTER_CONFIG
