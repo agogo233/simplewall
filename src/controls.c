@@ -975,7 +975,7 @@ VOID _app_toolbar_resize (
 		}
 		else if (rbi.wID == REBAR_SEARCH_ID)
 		{
-			rbi.cxIdeal = _r_wnd_isvisible (rbi.hwndChild, FALSE) ? (UINT)_r_dc_getdpi (180, dpi_value) : 0;
+			rbi.cxIdeal = _r_config_getboolean_ex (L"IsShowSearchBar", TRUE, NULL) ? (UINT)_r_dc_getdpi (180, dpi_value) : 0;
 			rbi.cxMinChild = rbi.cxIdeal;
 			rbi.cyMinChild = 20;
 		}

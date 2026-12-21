@@ -1,4 +1,8 @@
-﻿v3.9.3 Beta
+﻿v3.9.3 Beta (20 December 2026)
+- added auto rules: allow/block by publisher or versioned folder (pull request #2175) [thx @GeneralTITO]
+- fixed highest CPU usage (20% and above) when resolving network addresses enabled (issue #2121)
+- fixed invalid layout code resizing (issue #2178)
+- changed show waiting connections to disabled by default
 - fixed a crash when configuring the autostart task fails
 - fixed file monitor updating apps under a shared lock
 - fixed out of range port values being truncated instead of rejected
