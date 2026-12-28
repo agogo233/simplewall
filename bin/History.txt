@@ -1,4 +1,14 @@
-﻿v3.9.3 Beta (20 December 2026)
+﻿Local changes (unreleased)
+- fixed "Select all" and bulk operations affecting items hidden by the search filter
+- fixed race condition in app timers which could lead to crash or double free
+- fixed possible buffer overread when loading malformed profile file
+- fixed profile version range validation
+- fixed concurrent access to the apps table
+- fixed custom rules toggled in the app editor not taking effect until the profile was re-applied
+- merged legacy 8.3 short path app entries into their long path counterparts and dropped rule references to missing apps (issue #640)
+- deprecated insecure "Encrypted" profile type (hardcoded key); it is grayed out in menu and new profiles are saved as compressed instead, existing encrypted profiles remain readable
+
+v3.9.3 Beta (20 December 2026)
 - added auto rules: allow/block by publisher or versioned folder (pull request #2175) [thx @GeneralTITO]
 - fixed highest CPU usage (20% and above) when resolving network addresses enabled (issue #2121)
 - fixed invalid layout code resizing (issue #2178)

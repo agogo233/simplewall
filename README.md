@@ -44,6 +44,7 @@ applications. Windows Filtering Platform is a development technology and not a f
 
 ```
 To activate portable mode, create "simplewall.ini" in application folder, or move it from "%APPDATA%\Henry++\simplewall".
+Alternatively, a "portable.dat" marker file (as shipped in the CI artifact) or the "-portable" command-line switch do the same.
 ```
 
 ### System requirements:
@@ -67,7 +68,7 @@ Binaries have GPG signature `simplewall.exe.sig` in application folder.
 ### Reviews of idiots:
 [<img src="/images/idiot_n1.png" />](https://alternativeto.net/software/simplewall-firewall/about/)
 
-Look at them, he does not know about [.gitmodules](https://github.com/henrypp/simplewall/blob/master/.gitmodules) and how to use, lol.
+The [routine library](https://github.com/henrypp/routine) is vendored in this fork under the `routine/` folder, so no submodule checkout is needed.
 
 PS: Without idiots we are not to be fun, yeah!
 
@@ -172,6 +173,9 @@ A: Yes. Installed filters are working even if simplewall is terminated.
 
 #### Q: Is network traffic blocked at boot time, before simplewall has started?
 A: Inbound connections are blocked from system startup by boot-time filters. Outbound connections are not, however, blocked during this period: there is a short window between boot and the moment the Base Filtering Engine service starts and simplewall installs its filters.
+
+#### Q: How does "Load on startup" work?
+A: In this fork, enabling it registers a scheduled task (`SimplewallAutostart`) with a logon trigger, a short delay and highest privileges, instead of the usual `Run` registry value. Whether the app starts minimized follows the "Start minimized" option.
 
 #### Q: What apps are blocked in default configuration?
 A: By default, simplewall blocks **all** applications. You do not need to create custom rules to block specific applications.

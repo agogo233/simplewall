@@ -78,12 +78,6 @@ VOID _app_db_destroy (
 );
 
 _Success_ (NT_SUCCESS (return))
-NTSTATUS _app_db_encrypt (
-	_In_ PR_BYTEREF bytes,
-	_Out_ PR_BYTE_PTR out_buffer
-);
-
-_Success_ (NT_SUCCESS (return))
 NTSTATUS _app_db_decrypt (
 	_In_ PR_BYTEREF bytes,
 	_Out_ PR_BYTE_PTR out_buffer

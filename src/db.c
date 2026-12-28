@@ -25,39 +25,6 @@ VOID _app_db_destroy (
 }
 
 _Success_ (NT_SUCCESS (return))
-NTSTATUS _app_db_encrypt (
-	_In_ PR_BYTEREF bytes,
-	_Out_ PR_BYTE_PTR out_buffer
-)
-{
-	R_CRYPT_CONTEXT crypt_context;
-	R_BYTEREF key;
-	NTSTATUS status;
-
-	*out_buffer = NULL;
-
-	status = _r_crypt_createcryptcontext (&crypt_context, BCRYPT_AES_ALGORITHM);
-
-	if (!NT_SUCCESS (status))
-		return status;
-
-	_r_obj_initializebyteref (&key, PROFILE2_KEY_DEPRECATED);
-
-	status = _r_crypt_generatekey (&crypt_context, &key);
-
-	if (!NT_SUCCESS (status))
-		goto CleanupExit;
-
-	status = _r_crypt_encryptbuffer (&crypt_context, (PUCHAR)bytes->buffer, (ULONG)bytes->length, out_buffer);
-
-CleanupExit:
-
-	_r_crypt_destroycryptcontext (&crypt_context);
-
-	return status;
-}
-
-_Success_ (NT_SUCCESS (return))
 NTSTATUS _app_db_decrypt (
 	_In_ PR_BYTEREF bytes,
 	_Out_ PR_BYTE_PTR out_buffer
@@ -711,19 +678,10 @@ NTSTATUS _app_db_encodebody (
 			break;
 		}
 
-		case PROFILE2_ID_ENCRYPTED:
-		{
-			// encrypt data
-			status = _app_db_encrypt (&bytes->sr, &new_bytes);
-
-			if (!NT_SUCCESS (status))
-				goto CleanupExit;
-
-			break;
-		}
-
 		default:
 		{
+			// the deprecated "encrypted" type is saved as compressed instead
+			// (see _app_getprofiletype); nothing else is supported here
 			status = STATUS_FILE_NOT_SUPPORTED;
 
 			goto CleanupExit;

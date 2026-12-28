@@ -3,6 +3,10 @@
 
 #include "global.h"
 
+// guards the batched-listview-redraw timer against being re-armed by a burst of
+// WM_QUEUEDREDRAW messages; cleared when the timer finally fires
+static BOOLEAN is_redraw_timer_set = FALSE;
+
 BOOLEAN _app_changefilters (
 	_In_ HWND hwnd,
 	_In_ BOOLEAN is_install,
@@ -475,17 +479,8 @@ VOID _app_config_apply (
 			break;
 		}
 
-		case IDM_PROFILETYPE_ENCRYPTED:
-		{
-			_r_config_setlong_ex(L"ProfileType", 2, NULL);
-
-			if (hmenu)
-				_r_menu_checkitem (hmenu, IDM_PROFILETYPE_PLAIN, IDM_PROFILETYPE_ENCRYPTED, MF_BYCOMMAND, IDM_PROFILETYPE_ENCRYPTED);
-
-			_app_profile_save (hwnd);
-
-			break;
-		}
+		// IDM_PROFILETYPE_ENCRYPTED is grayed out and kept only for the menu range;
+		// new profiles are saved as compressed instead (see _app_getprofiletype)
 
 		case IDM_CONNECTIONS_ENABLE:
 		{
@@ -607,7 +602,7 @@ VOID _app_config_apply (
 			if (hmenu)
 				_r_menu_checkitem (hmenu, IDM_USEAPPMONITOR_CHK, 0, MF_BYCOMMAND, new_val);
 
-			_app_fileloggingenable ();
+			_app_fileloggingenable (new_val);
 
 			break;
 		}
@@ -2064,7 +2059,7 @@ INT_PTR CALLBACK DlgProc (
 			// initialize tab
 			_app_settab_id (hwnd, _r_config_getlong_ex(L"CurrentTab", IDC_APPS_PROFILE, NULL));
 
-			_app_fileloggingenable ();
+			_app_fileloggingenable (_r_config_getboolean_ex(L"IsEnableAppMonitor", FALSE, NULL));
 
 			break;
 		}
@@ -2240,7 +2235,14 @@ INT_PTR CALLBACK DlgProc (
 
 		case WM_QUEUEDREDRAW:
 		{
-			SetTimer (hwnd, INFOREDRAW_TIMER_ID, INFOREDRAW_TIMEOUT, NULL);
+			// start the timer once; resetting it on every queued message would let a
+			// burst of updates postpone the actual redraw indefinitely
+			if (!is_redraw_timer_set)
+			{
+				is_redraw_timer_set = TRUE;
+
+				SetTimer (hwnd, INFOREDRAW_TIMER_ID, INFOREDRAW_TIMEOUT, NULL);
+			}
 
 			break;
 		}
@@ -2265,7 +2267,15 @@ INT_PTR CALLBACK DlgProc (
 			{
 				if (_app_autorules_applytoapp (hwnd, ptr_app, FALSE))
 				{
-					if (ptr_app->notification)
+					BOOLEAN has_notification;
+
+					_r_queuedlock_acquireshared (&lock_notification_ref);
+
+					has_notification = !!ptr_app->notification;
+
+					_r_queuedlock_releaseshared (&lock_notification_ref);
+
+					if (has_notification)
 						_app_notify_freeobject (NULL, ptr_app);
 
 					_app_profile_save_deferred ();
@@ -2288,6 +2298,8 @@ INT_PTR CALLBACK DlgProc (
 			{
 				KillTimer (hwnd, INFOREDRAW_TIMER_ID);
 
+				is_redraw_timer_set = FALSE;
+
 				_app_listview_flushredraw (hwnd);
 			}
 			else if (wparam == TRAY_ENSURE_TIMER_ID)
@@ -2303,6 +2315,9 @@ INT_PTR CALLBACK DlgProc (
 			_app_search_cleanup (hwnd);
 			_app_network_stop ();
 			_app_loginit (FALSE);
+
+			// stop the file monitor thread before the rest of the state goes away
+			_app_fileloggingenable (FALSE);
 
 			if (_r_queuedlock_islocked (&lock_apply))
 			{
@@ -2914,12 +2929,16 @@ INT_PTR CALLBACK DlgProc (
 				}
 				else if (ctrl_id >= IDX_RULES_SPECIAL && ctrl_id <= (IDX_RULES_SPECIAL + (INT)(INT_PTR)_r_obj_getlistsize (rules_list)))
 				{
+					_app_search_flush ();
+
 					_app_command_idtorules (hwnd, ctrl_id);
 
 					return 0;
 				}
 				else if (ctrl_id >= IDX_TIMER && ctrl_id <= (IDX_TIMER + (RTL_NUMBER_OF (timer_array) - 1)))
 				{
+					_app_search_flush ();
+
 					_app_command_idtotimers (hwnd, ctrl_id);
 
 					return 0;
@@ -3480,6 +3499,8 @@ INT_PTR CALLBACK DlgProc (
 				case IDM_DISABLEREMOVAL:
 				case IDM_DISABLETIMER:
 				{
+					_app_search_flush ();
+
 					_app_command_disable (hwnd, ctrl_id);
 					break;
 				}
@@ -3487,6 +3508,8 @@ INT_PTR CALLBACK DlgProc (
 				case IDM_COPY:
 				case IDM_COPY_VALUE:
 				{
+					_app_search_flush ();
+
 					_app_command_copy (hwnd, ctrl_id, (INT)lparam);
 					break;
 				}
@@ -3500,6 +3523,8 @@ INT_PTR CALLBACK DlgProc (
 					ULONG hash_code;
 					INT item_id = INT_ERROR;
 					HRESULT status;
+
+					_app_search_flush ();
 
 					tab_context = _app_listview_getcontext (hwnd, INT_ERROR);
 
@@ -3584,6 +3609,8 @@ INT_PTR CALLBACK DlgProc (
 
 				case IDM_OPENRULESEDITOR:
 				{
+					_app_search_flush ();
+
 					_app_command_openeditor (hwnd);
 					break;
 				}
@@ -3591,36 +3618,48 @@ INT_PTR CALLBACK DlgProc (
 				case IDM_CHECK:
 				case IDM_UNCHECK:
 				{
+					_app_search_flush ();
+
 					_app_command_checkbox (hwnd, ctrl_id);
 					break;
 				}
 
 				case IDM_DELETE:
 				{
+					_app_search_flush ();
+
 					_app_command_delete (hwnd);
 					break;
 				}
 
 				case IDM_PROPERTIES:
 				{
+					_app_search_flush ();
+
 					_app_command_properties (hwnd);
 					break;
 				}
 
 				case IDM_PURGE_UNUSED:
 				{
+					_app_search_flush ();
+
 					_app_command_purgeunused (hwnd);
 					break;
 				}
 
 				case IDM_PURGE_INVALID:
 				{
+					_app_search_flush ();
+
 					_app_command_purgeinvalid (hwnd);
 					break;
 				}
 
 				case IDM_PURGE_TIMERS:
 				{
+					_app_search_flush ();
+
 					_app_command_purgetimers (hwnd);
 					break;
 				}
@@ -3628,6 +3667,8 @@ INT_PTR CALLBACK DlgProc (
 				case IDM_SELECT_ALL:
 				{
 					PITEM_TAB_CONTEXT tab_context;
+
+					_app_search_flush ();
 
 					tab_context = _app_listview_getcontext (hwnd, INT_ERROR);
 

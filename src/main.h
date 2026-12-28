@@ -398,6 +398,7 @@ typedef struct _ITEM_APP_INFO
 	LONG64 signature_checked_time;
 	LONG64 signature_retry_time;
 	HANDLE hsignature_event;
+	ULONGLONG signature_verify_tick; // GetTickCount64 when VERIFYING was entered
 
 	ULONG signature_generation;
 	BOOLEAN has_signature_identity;

@@ -30,7 +30,6 @@ desktop.ini
 *.db
 *.opendb
 *.suo
-*.exp
 *.iobj
 *.ipch
 *.ipdb
@@ -40,3 +39,5 @@ desktop.ini
 *.tlog
 
 *PVS-Studio*
+upload/
+*.user

@@ -313,14 +313,6 @@ FORCEINLINE VOID _r_listview_scroll (
 	_r_listview_ensurevisible (hwnd, ctrl_id, scroll_pos);
 }
 
-FORCEINLINE NTSTATUS _r_sys_terminatethread (
-	_In_ HANDLE hthread,
-	_In_ NTSTATUS exit_code
-)
-{
-	return NtTerminateThread (hthread, exit_code);
-}
-
 FORCEINLINE PLARGE_INTEGER _r_sys_gettimestamp (
 	_In_ PLARGE_INTEGER li
 )

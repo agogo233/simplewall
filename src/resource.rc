@@ -735,8 +735,6 @@ BEGIN
 	IDS_ADDRESS_REMOTE "Destination"
 
 	IDS_ICONSEXTRALARGE "Extra large"
-	IDS_SECUREFILTERS_CHK "Enable protection of installed filters" // removed
-	IDS_SECUREFILTERS_HINT "Prevent unauthorized applications from accessing the installed filters." // removed
 	IDS_USEREFRESHDEVICES_CHK "Refresh filters when (storage) devices are connected"
 
 	IDS_RULE_ALLOW6TO4 "Allow IPv6 redirections (6to4) for all"
@@ -884,6 +882,7 @@ BEGIN
 	IDS_AUTORULE_BLOCK_UPDATES "Block updates of %s signed by %s"
 	IDS_SIGN_VERIFYING "Verifying..."
 	IDS_SIGN_ERROR "Verification failed"
+	IDS_UPDATE_AUTOINSTALL "Automatically install non-executable updates"
 END
 
 //

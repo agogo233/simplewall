@@ -7,27 +7,35 @@ on:
     branches: [master]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  actions: write
-
 jobs:
-  build:
-    runs-on: windows-latest
+  cleanup:
+    # housekeeping only; it must not run on pull requests (fork tokens are
+    # read-only there and would fail the whole build)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
 
     steps:
       - name: Delete old workflow runs
-        uses: Mattraks/delete-workflow-runs@v2
+        uses: Mattraks/delete-workflow-runs@93cc6b310f2e1f16ade2cf51be59f08a95475721 # v2
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
           retain_days: 7
           keep_minimum_runs: 3
+
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
         with:
           vs-version: '17.0'
 
@@ -36,6 +44,9 @@ jobs:
 
       - name: Build x64 Release
         run: msbuild simplewall.sln /p:Configuration=Release /p:Platform=x64
+
+      - name: Build ARM64 Release
+        run: msbuild simplewall.sln /p:Configuration=Release /p:Platform=ARM64
 
       - name: Build locale
         run: python build_locale.py --name-short=simplewall
@@ -53,7 +64,7 @@ jobs:
           Set-Content -Path upload\x64\portable.dat -Value '#PORTABLE#' -NoNewline -Encoding Ascii
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           retention-days: 7
           name: simplewall-x64

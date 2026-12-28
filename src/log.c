@@ -585,6 +585,10 @@ VOID CALLBACK _wfp_logcallback (
 	{
 		_r_obj_swapreference ((PVOID_PTR)&ptr_log->path, sid_string);
 
+		// the swap keeps its own reference on the string, drop the local one
+		_r_obj_dereference (sid_string);
+		sid_string = NULL;
+
 		ptr_log->app_hash = _r_str_gethash2 (&ptr_log->path->sr, TRUE);
 	}
 	else if ((log->flags & FWPM_NET_EVENT_FLAG_APP_ID_SET) == FWPM_NET_EVENT_FLAG_APP_ID_SET && log->app_id)

@@ -13,4 +13,6 @@ HRESULT _app_autorun_enable (
 
 BOOLEAN _app_autorun_isenabled ();
 
+BOOLEAN _app_autorun_istaskexists ();
+
 VOID _app_autorun_clearrunkey ();

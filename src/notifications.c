@@ -241,7 +241,16 @@ ULONG _app_notify_getnextapp_id (
 
 	while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&ptr_app, NULL, &enum_key))
 	{
-		if (!ptr_app->notification)
+		BOOLEAN has_notification;
+
+		// lock order: lock_apps -> lock_notification_ref
+		_r_queuedlock_acquireshared (&lock_notification_ref);
+
+		has_notification = !!ptr_app->notification;
+
+		_r_queuedlock_releaseshared (&lock_notification_ref);
+
+		if (!has_notification)
 			continue;
 
 		// exclude current app from enumeration
@@ -411,14 +420,19 @@ VOID _app_notify_show (
 // play notification sound even when system have "nosound" mode
 VOID _app_notify_playsound ()
 {
-	static volatile PR_STRING cached_path = NULL;
+	static PR_STRING cached_path = NULL;
+	static R_QUEUED_LOCK lock_playsound = PR_QUEUED_LOCK_INIT;
 
-	PR_STRING current_path, path, old_path;
+	PR_STRING current_path = NULL, path = NULL;
 	HANDLE hkey;
 	ULONG flags = SND_ASYNC | SND_NODEFAULT | SND_NOWAIT | SND_SENTRY;
 	NTSTATUS status;
 
-	current_path = (PR_STRING)_InterlockedCompareExchangePointer ((volatile PVOID_PTR)&cached_path, NULL, NULL);
+	// the cache is replaced concurrently by several log threads; take a local
+	// reference under the lock so the string cannot be freed while in use
+	_r_queuedlock_acquireexclusive (&lock_playsound);
+
+	current_path = cached_path ? _r_obj_reference (cached_path) : NULL;
 
 	if (_r_obj_isstringempty (current_path) || !_r_fs_isexists (&current_path->sr))
 	{
@@ -430,28 +444,26 @@ VOID _app_notify_playsound ()
 
 			if (NT_SUCCESS (status))
 			{
-				old_path = (PR_STRING)_InterlockedCompareExchangePointer ((volatile PVOID_PTR)&cached_path, path, current_path);
+				_r_obj_clearreference ((PVOID_PTR)&current_path);
 
-				if (old_path == current_path)
-				{
-					if (old_path)
-						_r_obj_dereference (old_path);
+				_r_obj_clearreference ((PVOID_PTR)&cached_path);
 
-					current_path = path;
-				}
-				else
-				{
-					_r_obj_dereference (path);
-					current_path = old_path;
-				}
+				cached_path = path; // the cache owns this reference
+
+				current_path = _r_obj_reference (path);
 			}
 
 			NtClose (hkey);
 		}
 	}
 
+	_r_queuedlock_releaseexclusive (&lock_playsound);
+
 	if (_r_obj_isstringempty (current_path) || !_r_fs_isexists (&current_path->sr) || !PlaySoundW (current_path->buffer, NULL, flags | SND_FILENAME))
 		PlaySoundW (NOTIFY_SOUND_NAME, NULL, flags);
+
+	if (current_path)
+		_r_obj_dereference (current_path);
 }
 
 VOID _app_notifyinfo_free (
@@ -480,12 +492,15 @@ VOID _app_notify_applyinfo (
 {
 	PNOTIFY_CONTEXT context;
 	PR_STRING localized_string = NULL;
+	R_STRINGREF empty_sr;
 	HDWP hdefer;
 
 	context = _app_notify_getcontext (hwnd);
 
 	if (!context)
 		return;
+
+	_r_obj_initializestringrefempty (&empty_sr);
 
 	_app_notify_setapp_icon (hwnd, ptr_info->hicon);
 	ptr_info->hicon = NULL; // ownership transferred
@@ -494,15 +509,15 @@ VOID _app_notify_applyinfo (
 
 	// set signature string
 	_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_SIGNATURE), L":"));
-	_r_ctrl_settablestring (hwnd, &hdefer, IDC_SIGNATURE_ID, &localized_string->sr, IDC_SIGNATURE_TEXT, &ptr_info->signature_str->sr);
+	_r_ctrl_settablestring (hwnd, &hdefer, IDC_SIGNATURE_ID, &localized_string->sr, IDC_SIGNATURE_TEXT, ptr_info->signature_str ? &ptr_info->signature_str->sr : &empty_sr);
 
 	// set address string
 	_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_ADDRESS), L":"));
-	_r_ctrl_settablestring (hwnd, &hdefer, IDC_ADDRESS_ID, &localized_string->sr, IDC_ADDRESS_TEXT, &ptr_info->address_str->sr);
+	_r_ctrl_settablestring (hwnd, &hdefer, IDC_ADDRESS_ID, &localized_string->sr, IDC_ADDRESS_TEXT, ptr_info->address_str ? &ptr_info->address_str->sr : &empty_sr);
 
 	// set host string
 	_r_obj_movereference ((PVOID_PTR)&localized_string, _r_obj_concatstrings (2, _r_locale_getstring (IDS_HOST), L":"));
-	_r_ctrl_settablestring (hwnd, &hdefer, IDC_HOST_ID, &localized_string->sr, IDC_HOST_TEXT, &ptr_info->host_str->sr);
+	_r_ctrl_settablestring (hwnd, &hdefer, IDC_HOST_ID, &localized_string->sr, IDC_HOST_TEXT, ptr_info->host_str ? &ptr_info->host_str->sr : &empty_sr);
 
 	if (hdefer)
 		EndDeferWindowPos (hdefer);

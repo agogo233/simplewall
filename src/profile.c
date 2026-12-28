@@ -611,14 +611,13 @@ VOID _app_profile_normalizeapps (
 			if (ptr_check)
 				_r_obj_dereference (ptr_check);
 
+			_r_queuedlock_releaseexclusive (&lock_apps);
+
+			// GetLongPathNameW does filesystem i/o; keep it outside of the apps lock
+			// (ptr_app stays valid: work_list holds its own reference)
 			if (!is_present ||
 				!GetLongPathNameW (ptr_app->real_path->buffer, path_full, RTL_NUMBER_OF (path_full)))
-			{
-				_r_queuedlock_releaseexclusive (&lock_apps);
 				continue;
-			}
-
-			_r_queuedlock_releaseexclusive (&lock_apps);
 
 			_r_obj_initializestringref (&long_sr, path_full);
 
@@ -800,11 +799,14 @@ VOID _app_profile_normalizeapps (
 			{
 				pair = (PAIR_RULEAPP *)_r_obj_getlistitem (orphans, i);
 
-				if (_r_obj_removehashtableitem (pair->ptr_rule->apps, pair->app_hash) &&
-					_r_obj_isempty (pair->ptr_rule->apps) && pair->ptr_rule->is_enabled && !pair->ptr_rule->is_readonly)
+				if (!_r_obj_removehashtableitem (pair->ptr_rule->apps, pair->app_hash))
+					continue;
+
+				if (_r_obj_isempty (pair->ptr_rule->apps) && pair->ptr_rule->is_enabled)
 				{
-					// no more target apps: disable like _app_ruleremoveapp. readonly (system) rules
-					// are kept as is, an empty app set there means "apply to all apps"
+					// no more target apps: disable like _app_ruleremoveapp. for readonly
+					// (system) rules this matters even more: an emptied app set would
+					// silently widen to "apply to all apps"
 					pair->ptr_rule->is_enabled = FALSE;
 					pair->ptr_rule->is_haveerrors = FALSE;
 				}
@@ -819,7 +821,12 @@ VOID _app_profile_normalizeapps (
 	}
 
 	if (is_changed)
+	{
 		_r_log (LOG_LEVEL_INFO, NULL, TEXT (__FUNCTION__), NULL, 0);
+
+		// persist the migration/cleanup, otherwise it re-runs on every startup
+		_app_profile_save_deferred ();
+	}
 }
 
 PITEM_RULE _app_addrule (
@@ -2137,7 +2144,12 @@ VOID _app_profile_save_flush (
 	_r_queuedlock_releaseexclusive (&lock_profile_flush);
 
 	if (htimer)
-		TpReleaseTimer (htimer); // waits for an outstanding callback
+	{
+		// wait for any in-flight callback first: TpReleaseTimer alone would not
+		// serialize it against the shutdown save below
+		TpWaitForTimer (htimer, TRUE);
+		TpReleaseTimer (htimer);
+	}
 
 	if (_InterlockedExchange (&is_profile_dirty, 0))
 		_app_profile_save (NULL);
@@ -2915,7 +2927,17 @@ ULONG _app_autorules_countpending (
 
 	while (_r_obj_enumhashtablepointer (apps_table, (PVOID_PTR)&ptr_app, NULL, &enum_key))
 	{
-		if (!ptr_app->notification || ptr_app->app_hash == exclude_hash)
+		BOOLEAN has_notification;
+
+		// the notification pointer is maintained by the log threads under
+		// lock_notification_ref; lock order is lock_apps -> lock_notification_ref
+		_r_queuedlock_acquireshared (&lock_notification_ref);
+
+		has_notification = !!ptr_app->notification;
+
+		_r_queuedlock_releaseshared (&lock_notification_ref);
+
+		if (!has_notification || ptr_app->app_hash == exclude_hash)
 			continue;
 
 		if (ptr_app->type != DATA_APP_REGULAR || _r_obj_isstringempty (ptr_app->real_path))
@@ -3163,8 +3185,12 @@ BOOLEAN _app_autorules_createfromnotify (
 		// pending apps use the cached signature and queue an async refresh; never block the UI thread
 		if (_app_autorules_applytoapp (hwnd, ptr_item, FALSE))
 		{
+			_r_queuedlock_acquireexclusive (&lock_notification_ref);
+
 			if (ptr_item->notification)
 				_r_obj_clearreference ((PVOID_PTR)&ptr_item->notification);
+
+			_r_queuedlock_releaseexclusive (&lock_notification_ref);
 
 			is_changed = TRUE;
 		}

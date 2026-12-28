@@ -451,7 +451,8 @@ static BOOLEAN _app_editor_updatesignature (
 			}
 			else
 			{
-				text = _r_locale_getstring (IDS_SIGN_ERROR);
+				// verified signature without an extractable display name
+				text = _r_locale_getstring (IDS_SIGN_SIGNED);
 				is_pending = _app_signature_request (app_hash);
 			}
 

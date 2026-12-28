@@ -61,26 +61,29 @@ def parse_resource_code (path):
 			if not line.startswith ('IDS_'):
 				continue
 
-			parts = line.partition (' ')
+			# split on any whitespace: the id and the string may be tab separated
+			parts = line.split (None, 1)
 
-			if not parts[0] or not parts[2]:
+			if len (parts) < 2:
 				continue
 
 			key = parts[0].strip (' \t"')
+			rest = parts[1]
 
-			start_pos = parts[2].find ('"')
+			start_pos = rest.find ('"')
 
 			if start_pos < 0:
 				continue
 
-			end_pos = parts[2].rfind ('"')
+			end_pos = rest.rfind ('"')
 
 			if end_pos <= start_pos:
 				continue
 
-			value = parts[2][start_pos + 1:end_pos].replace ('""', '"').strip (' \t"')
+			value = rest[start_pos + 1:end_pos].replace ('""', '"').strip (' \t"')
 
-			if key and value:
+			# an empty string is a valid default for some labels
+			if key:
 				defaults[key] = value
 
 	return defaults
@@ -200,10 +203,12 @@ def main ():
 			lng_content = lng_content + '000=' + str (locale_timestamp) + '\n'
 
 		for key in strings:
-			default_value = defaults.get (key)
-
-			if not default_value:
+			if key not in defaults:
 				continue
+
+			# note: the default may be an empty string; check membership,
+			# not truthiness, or translations of such keys would be dropped
+			default_value = defaults[key]
 
 			number_key = '{:03}'.format (strings[key])
 
@@ -224,16 +229,13 @@ def main ():
 		if index < len (i18n_files) - 1:
 			lng_content = lng_content + '\n'
 
-	if os.path.isfile (locale_file):
-		os.chmod (locale_file, 0o666)
-
 	with open (locale_file, 'w', encoding='utf-16', newline='\r\n') as fn:
 		fn.write (lng_content)
 
 	log_status ('Write locale "' + os.path.basename (locale_file) + '" was finished')
 
-	# copy the localization to the binaries folders
-	for folder in ('64', 'ARM64'):
+	# copy the localization to the binaries folders (names match the build output dirs)
+	for folder in ('64', 'arm64'):
 		directory = os.path.join (project_directory, 'bin', folder)
 
 		if os.path.isdir (directory):

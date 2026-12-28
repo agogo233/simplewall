@@ -612,6 +612,11 @@ static VOID _app_search_debounce_flush ()
 		_r_obj_dereference (string);
 }
 
+VOID _app_search_flush ()
+{
+	_app_search_debounce_flush ();
+}
+
 static VOID _app_search_debounce_cancel ()
 {
 	if (search_debounce.hwnd)

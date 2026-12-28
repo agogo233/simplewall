@@ -15,15 +15,6 @@ Keep in mind, simplewall is not a control UI over Windows Firewall, and does not
 over Windows Filtering Platform (WFP) which is a set of internal API and system services that provide a platform for creating network filtering
 applications. Windows Filtering Platform is a development technology and not a firewall itself, but simplewall is the tool that uses this technology.
 
-Command line:
-List of arguments for simplewall.
--install - enable filtering (you can set "-silent" argument to skip prompt)
--uninstall - remove all installed filters
-
-Uninstall:
-When you uninstall simplewall, all previously installed filters are stay alive in system.
-To remove all filters created by simplewall, start simplewall and press "Disable filters" button.
-
 Features:
 - Simple interface without annoying pop ups
 - Rules editor (create your own rules)
@@ -38,6 +29,7 @@ Features:
 - IPv6 support
 
 To activate portable mode, create "simplewall.ini" in application folder, or move it from "%APPDATA%\Henry++\simplewall".
+Alternatively, a "portable.dat" marker file (as shipped in the CI artifact) or the "-portable" command-line switch do the same.
 
 Installation:
 When install rules, you can choose two modes:

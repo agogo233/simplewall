@@ -113,8 +113,9 @@ VOID _app_message_initialize (
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLELOG_CHK, _r_config_getboolean_ex(L"IsLogEnabled", FALSE, NULL));
 	_r_toolbar_pressbutton (config.hrebar, IDC_TOOLBAR, IDM_TRAY_ENABLEUILOG_CHK, _r_config_getboolean_ex(L"IsLogUiEnabled", FALSE, NULL));
 
-	// clear stale autostart registry entry when task-based autostart is in use
-	if (_app_autorun_isenabled ())
+	// clear stale autostart registry entry when task-based autostart is in use;
+	// a legacy Run value without a task is left alone so the ui can offer migration
+	if (_app_autorun_istaskexists ())
 		_app_autorun_clearrunkey ();
 
 	// check tray icon existence periodically (issue #1844)
@@ -2866,10 +2867,9 @@ VOID _app_command_purgeunused (
 		if (!_app_isappunused (ptr_app) || ptr_app->type == DATA_APP_SERVICE || ptr_app->type == DATA_APP_UWP)
 			continue;
 
-		if (!_r_obj_isempty (ptr_app->guids))
-			_r_obj_addarrayitems (guids, ptr_app->guids->items, ptr_app->guids->count);
-
-		_r_obj_addlistitem_ex(apps_list, ptr_app, NULL);
+		// store the hash only; the confirmation dialog may run indefinitely and the
+		// entry can be freed or reused in the meantime (same as _app_command_purgeinvalid)
+		_r_obj_addlistitem_ex (apps_list, (PVOID)hash_code, NULL);
 
 		string = _app_getapppath (ptr_app);
 
@@ -2897,12 +2897,26 @@ VOID _app_command_purgeunused (
 		{
 			for (ULONG_PTR i = 0; i < _r_obj_getlistsize (apps_list); i++)
 			{
-				ptr_app = (PITEM_APP)_r_obj_getlistitem (apps_list, i);
+				hash_code = (ULONG_PTR)_r_obj_getlistitem (apps_list, i);
+
+				_r_queuedlock_acquireshared (&lock_apps);
+
+				ptr_app = (PITEM_APP)_r_obj_findhashtablepointer (apps_table, (ULONG)hash_code);
+
+				if (ptr_app && !_app_isappunused (ptr_app))
+				{
+					_r_obj_dereference (ptr_app);
+					ptr_app = NULL;
+				}
+
+				_r_queuedlock_releaseshared (&lock_apps);
 
 				if (!ptr_app)
 					continue;
 
-				hash_code = ptr_app->app_hash;
+				// collect filters only for entries that still qualify
+				if (!_r_obj_isempty (ptr_app->guids))
+					_r_obj_addarrayitems (guids, ptr_app->guids->items, ptr_app->guids->count);
 
 				_app_deleteappitem (hwnd, ptr_app->type, hash_code);
 				_app_notify_freeobject (NULL, ptr_app);
@@ -2911,6 +2925,8 @@ VOID _app_command_purgeunused (
 				_r_queuedlock_acquireexclusive (&lock_apps);
 				_app_freeapplication (hwnd, (ULONG)hash_code);
 				_r_queuedlock_releaseexclusive (&lock_apps);
+
+				_r_obj_dereference (ptr_app);
 			}
 
 			if (!_r_obj_isempty2 (guids) && _wfp_isfiltersinstalled ())

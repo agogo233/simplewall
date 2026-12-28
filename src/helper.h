@@ -212,7 +212,9 @@ PR_STRING _app_resolveaddress_interlocked (
 	_In_ BOOLEAN is_resolutionenabled
 );
 
-VOID _app_fileloggingenable ();
+VOID _app_fileloggingenable (
+	_In_ BOOLEAN is_enable
+);
 
 VOID NTAPI _app_timercallback (
 	_In_opt_ PVOID context

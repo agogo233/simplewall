@@ -3,6 +3,13 @@
 - fixed highest CPU usage (20% and above) when resolving network addresses enabled (issue #2121)
 - fixed invalid layout code resizing (issue #2178)
 - changed show waiting connections to disabled by default
+- fixed a crash when configuring the autostart task fails
+- fixed file monitor updating apps under a shared lock
+- fixed out of range port values being truncated instead of rejected
+- noted the boot time outbound connection window in the readme
+
+v3.9.2.1 Beta (21 November 2026)
+- fixed "Could not load internal profile!" error (issue #2176)
 
 v3.9.2 Beta (21 November 2026)
 

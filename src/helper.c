@@ -227,8 +227,6 @@ static BOOLEAN _app_get_file_identity (
 
 			if (is_success)
 			{
-				BOOLEAN is_valid = FALSE;
-
 				if (bytes_returned >= sizeof (USN_RECORD_V2))
 				{
 					PUSN_RECORD_V2 usn_record = (PUSN_RECORD_V2)usn_buffer;
@@ -239,15 +237,15 @@ static BOOLEAN _app_get_file_identity (
 					{
 						identity->file_usn = usn_record->Usn;
 						identity->has_usn = TRUE;
-						is_valid = TRUE;
 
 						if (!is_known)
 							_app_usn_cache_set (identity->volume_serial, TRUE);
 					}
 				}
 
-				if (!is_valid && !is_known)
-					_app_usn_cache_set (identity->volume_serial, FALSE);
+				// a successful call with an unusable record is not proof that the
+				// volume lacks USN support; keep it unproven and probe again next
+				// time instead of permanently caching FALSE
 			}
 			else if (!is_known)
 			{
@@ -787,15 +785,24 @@ BOOLEAN _app_getappinfoparam2 (
 				return FALSE;
 			}
 
-			if (ptr_app_info && !_r_obj_isstringempty (ptr_app_info->version_info))
+			if (ptr_app_info)
 			{
-				ptr = _r_obj_reference (ptr_app_info->version_info);
+				_r_queuedlock_acquireshared (&lock_cache_information);
 
-				RtlCopyMemory (buffer, &ptr, length);
+				if (!_r_obj_isstringempty (ptr_app_info->version_info))
+				{
+					ptr = _r_obj_reference (ptr_app_info->version_info);
 
-				_r_obj_dereference (ptr_app_info);
+					RtlCopyMemory (buffer, &ptr, length);
 
-				return TRUE;
+					_r_queuedlock_releaseshared (&lock_cache_information);
+
+					_r_obj_dereference (ptr_app_info);
+
+					return TRUE;
+				}
+
+				_r_queuedlock_releaseshared (&lock_cache_information);
 			}
 
 			break;
@@ -1055,7 +1062,10 @@ PR_STRING _app_verifygetstring (
 	PCRYPT_PROVIDER_DATA prov_data;
 	PCRYPT_PROVIDER_CERT prov_cert;
 	PR_STRING string;
-	ULONG idx = 0, length;
+	ULONG idx = 0;
+	DWORD name_type, count;
+	PVOID name_para;
+	ULONG length;
 
 	prov_data = WTHelperProvDataFromStateData (state_data);
 
@@ -1073,13 +1083,27 @@ PR_STRING _app_verifygetstring (
 			if (!prov_cert)
 				break;
 
-			length = CertGetNameStringW (prov_cert->pCert, CERT_NAME_ATTR_TYPE, 0, szOID_COMMON_NAME, NULL, 0) - 1;
+			name_type = CERT_NAME_ATTR_TYPE;
+			name_para = (PVOID)szOID_COMMON_NAME;
 
-			if (length > 1)
+			count = CertGetNameStringW (prov_cert->pCert, name_type, 0, name_para, NULL, 0);
+
+			// fall back to any other display name when the common name is missing
+			if (count <= 2)
 			{
+				name_type = CERT_NAME_SIMPLE_DISPLAY_TYPE;
+				name_para = NULL;
+
+				count = CertGetNameStringW (prov_cert->pCert, name_type, 0, name_para, NULL, 0);
+			}
+
+			if (count > 2)
+			{
+				length = count - 1;
+
 				string = _r_obj_createstring_ex (NULL, length * sizeof (WCHAR));
 
-				CertGetNameStringW (prov_cert->pCert, CERT_NAME_ATTR_TYPE, 0, szOID_COMMON_NAME, string->buffer, length + 1);
+				CertGetNameStringW (prov_cert->pCert, name_type, 0, name_para, string->buffer, length + 1);
 
 				_r_str_trimtonullterminator (&string->sr);
 
@@ -1239,6 +1263,7 @@ NTSTATUS _app_verifyfilefromcatalog (
 #define SIGNATURE_CACHE_TTL 5
 #define SIGNATURE_RETRY_TIMEOUT 5
 #define SIGNATURE_WAIT_TIMEOUT 2000
+#define SIGNATURE_STUCK_TIMEOUT 60000 // verification stuck longer than this is treated as hung
 
 typedef struct _SIGNATURE_WORK
 {
@@ -1283,6 +1308,12 @@ static BOOLEAN _app_signature_query (
 
 	if (string)
 		return TRUE;
+
+	if (status == ERROR_SUCCESS)
+	{
+		// the signature was verified, only the display name is missing
+		return TRUE;
+	}
 
 	if (status == TRUST_E_NOSIGNATURE || status == STATUS_FILE_TOO_LARGE || NT_SUCCESS (status))
 	{
@@ -1368,6 +1399,57 @@ static VOID _app_signature_set_error (
 	_r_queuedlock_releaseexclusive (&lock_cache_information);
 }
 
+// watchdog: if a verification worker hangs, the state would stay VERIFYING forever
+// and every later request would just "wait" on a dead verifier. promote the stuck
+// state to a retryable error instead.
+// caller must hold lock_cache_information (exclusive)
+static BOOLEAN _app_signature_break_stuck_locked (
+	_Inout_ PITEM_APP_INFO ptr_app_info
+)
+{
+	LONG64 now;
+
+	if (ptr_app_info->signature_state != SIGNATURE_VERIFYING ||
+		(GetTickCount64 () - ptr_app_info->signature_verify_tick) <= SIGNATURE_STUCK_TIMEOUT)
+	{
+		return FALSE;
+	}
+
+	now = _r_unixtime_now ();
+
+	// bump the generation so a late worker cannot overwrite the reset state
+	ptr_app_info->signature_generation += 1;
+	ptr_app_info->signature_state = SIGNATURE_ERROR;
+	ptr_app_info->signature_retry_time = now + SIGNATURE_RETRY_TIMEOUT;
+	ptr_app_info->signature_checked_time = 0;
+	ptr_app_info->has_signature_identity = FALSE;
+	ptr_app_info->is_signature_queued = 0;
+
+	if (ptr_app_info->signature_info)
+		_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
+
+	if (ptr_app_info->hsignature_event)
+		SetEvent (ptr_app_info->hsignature_event);
+
+	return TRUE;
+}
+
+static VOID _app_signature_break_stuck (
+	_Inout_ PITEM_APP_INFO ptr_app_info
+)
+{
+	BOOLEAN is_changed;
+
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	is_changed = _app_signature_break_stuck_locked (ptr_app_info);
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
+
+	if (is_changed)
+		_app_signature_notify_ui (ptr_app_info);
+}
+
 static BOOLEAN _app_signature_verify_ex (
 	_In_ PITEM_APP_INFO ptr_app_info,
 	_In_ BOOLEAN is_worker,
@@ -1432,12 +1514,21 @@ static BOOLEAN _app_signature_verify_ex (
 				ULONGLONG elapsed = GetTickCount64 () - start_tick;
 
 				if (elapsed >= (SIGNATURE_WAIT_TIMEOUT + 500))
+				{
+					// give up waiting, but first unstick a verifier that hung for good
+					_app_signature_break_stuck (ptr_app_info);
+
 					return FALSE;
+				}
 
 				if (hwait)
 				{
 					if (WaitForSingleObject (hwait, (DWORD)((SIGNATURE_WAIT_TIMEOUT + 500) - elapsed)) != WAIT_OBJECT_0)
+					{
+						_app_signature_break_stuck (ptr_app_info);
+
 						return FALSE;
+					}
 				}
 				else
 				{
@@ -1476,6 +1567,7 @@ static BOOLEAN _app_signature_verify_ex (
 			ptr_app_info->is_signature_queued = 0;
 			ptr_app_info->signature_checked_time = 0;
 			ptr_app_info->has_signature_identity = FALSE;
+			ptr_app_info->signature_verify_tick = GetTickCount64 ();
 
 			if (ptr_app_info->signature_info)
 				_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
@@ -1590,6 +1682,7 @@ static BOOLEAN _app_signature_verify_ex (
 			ptr_app_info->is_signature_queued = 0;
 			ptr_app_info->signature_checked_time = 0;
 			ptr_app_info->has_signature_identity = FALSE;
+			ptr_app_info->signature_verify_tick = GetTickCount64 ();
 
 			if (ptr_app_info->signature_info)
 				_r_obj_clearreference ((PVOID_PTR)&ptr_app_info->signature_info);
@@ -1652,7 +1745,13 @@ static BOOLEAN _app_signature_verify_ex (
 			continue;
 		}
 
-		ptr_app_info->signature_state = result ? SIGNATURE_SIGNED : (is_known && is_unsigned ? SIGNATURE_UNSIGNED : SIGNATURE_ERROR);
+		if (result)
+			ptr_app_info->signature_state = SIGNATURE_SIGNED;
+		else if (!is_known)
+			ptr_app_info->signature_state = SIGNATURE_ERROR;
+		else
+			ptr_app_info->signature_state = is_unsigned ? SIGNATURE_UNSIGNED : SIGNATURE_SIGNED; // verified with no display name
+
 		ptr_app_info->signature_identity = identity;
 		ptr_app_info->has_signature_identity = TRUE;
 		ptr_app_info->signature_checked_time = now;
@@ -1780,6 +1879,18 @@ BOOLEAN _app_signature_request (
 	_r_queuedlock_acquireexclusive (&lock_cache_information);
 
 	state = ptr_app_info->signature_state;
+
+	if (state == SIGNATURE_VERIFYING)
+	{
+		// a hung verifier must not block requests forever; the watchdog resets
+		// the state to a retryable error (and bumps the generation)
+		if (_app_signature_break_stuck_locked (ptr_app_info))
+		{
+			state = ptr_app_info->signature_state;
+
+			_app_signature_notify_ui (ptr_app_info);
+		}
+	}
 
 	if (state == SIGNATURE_QUEUED || state == SIGNATURE_VERIFYING)
 	{
@@ -1950,6 +2061,8 @@ VOID _app_getfileversioninfo (
 	NTSTATUS status;
 
 	// clean value
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
 	__try
 	{
 		if (ptr_app_info->version_info)
@@ -1959,6 +2072,8 @@ VOID _app_getfileversioninfo (
 	{
 		NOTHING;
 	}
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
 
 	status = _r_sys_loadlibraryasresource (&ptr_app_info->path->sr, &hlibrary);
 
@@ -2021,7 +2136,11 @@ VOID _app_getfileversioninfo (
 
 CleanupExit:
 
-	ptr_app_info->version_info = version_string;
+	_r_queuedlock_acquireexclusive (&lock_cache_information);
+
+	_r_obj_movereference ((PVOID_PTR)&ptr_app_info->version_info, version_string);
+
+	_r_queuedlock_releaseexclusive (&lock_cache_information);
 
 	if (hlibrary)
 		_r_sys_freelibrary (hlibrary);
@@ -2530,13 +2649,28 @@ PR_STRING _app_resolveaddress_interlocked (
 
 static HANDLE hmonitor_stop_event = NULL;
 
-VOID _app_fileloggingenable ()
+VOID _app_fileloggingenable (
+	_In_ BOOLEAN is_enable
+)
 {
-	if (_r_config_getboolean_ex(L"IsEnableAppMonitor", FALSE, NULL))
+	if (is_enable && _r_config_getboolean_ex(L"IsEnableAppMonitor", FALSE, NULL))
 	{
 		// TODO! rewrite this and watch FS changes through NtNotifyChangeDirectoryFile, then read file hash!
 		if (config.hmonitor_thread)
-			return;
+		{
+			// a previous stop may still be in flight; wait briefly for it to exit
+			if (_r_sys_waitforsingleobject (config.hmonitor_thread, _r_calc_seconds2milliseconds (10)) != STATUS_WAIT_0)
+				return;
+
+			NtClose (config.hmonitor_thread);
+			config.hmonitor_thread = NULL;
+
+			if (hmonitor_stop_event)
+			{
+				NtClose (hmonitor_stop_event);
+				hmonitor_stop_event = NULL;
+			}
+		}
 
 		if (hmonitor_stop_event)
 		{
@@ -2559,16 +2693,21 @@ VOID _app_fileloggingenable ()
 			if (hmonitor_stop_event)
 				NtSetEvent (hmonitor_stop_event, NULL);
 
-			_r_sys_waitforsingleobject (config.hmonitor_thread, INFINITE);
-
-			NtClose (config.hmonitor_thread);
-			config.hmonitor_thread = NULL;
-
-			if (hmonitor_stop_event)
+			// a monitor scan over large files can take a while; never block the
+			// ui thread forever on it
+			if (_r_sys_waitforsingleobject (config.hmonitor_thread, _r_calc_seconds2milliseconds (10)) == STATUS_WAIT_0)
 			{
-				NtClose (hmonitor_stop_event);
-				hmonitor_stop_event = NULL;
+				NtClose (config.hmonitor_thread);
+				config.hmonitor_thread = NULL;
+
+				if (hmonitor_stop_event)
+				{
+					NtClose (hmonitor_stop_event);
+					hmonitor_stop_event = NULL;
+				}
 			}
+			// else: keep the handles; the stop event stays signaled and the thread
+			// exits at its next check. a later call waits for it and reaps them.
 		}
 	}
 }
@@ -2835,6 +2974,10 @@ VOID NTAPI _app_timercallback (
 
 					_app_signature_invalidate (item->app_hash);
 
+					// persist the disabled state and the new hash, otherwise the
+					// app comes back enabled on the next startup
+					_app_profile_save_deferred ();
+
 					hwnd = _r_app_gethwnd ();
 
 					if (hwnd)
@@ -3058,7 +3201,6 @@ VOID NTAPI _app_queue_notifyinformation (
 	PITEM_LOG ptr_log;
 	HWND hnotify;
 	HICON hicon;
-	BOOLEAN is_known = FALSE;
 
 	context = (PITEM_CONTEXT)arglist;
 
@@ -3074,19 +3216,46 @@ VOID NTAPI _app_queue_notifyinformation (
 	// query signature
 	if (_r_config_getboolean_ex(L"IsCertificatesEnabled", TRUE, NULL))
 	{
-		is_known = _app_signature_verify_sync (ptr_log->app_hash, &signature_str);
+		_app_signature_verify_sync (ptr_log->app_hash, &signature_str);
 
 		if (!signature_str)
 		{
 			ENUM_SIGNATURE_STATE signature_state = _app_getsignaturestate (ptr_log->app_hash);
 			ULONG string_id;
 
-			if (signature_state == SIGNATURE_QUEUED || signature_state == SIGNATURE_VERIFYING)
-				string_id = IDS_SIGN_VERIFYING;
+			if (signature_state == SIGNATURE_SIGNED)
+			{
+				// verified signature without an extractable display name
+				string_id = IDS_SIGN_SIGNED;
+			}
 			else if (signature_state == SIGNATURE_UNSIGNED)
+			{
 				string_id = IDS_SIGN_UNSIGNED;
+			}
+			else if (signature_state == SIGNATURE_QUEUED || signature_state == SIGNATURE_VERIFYING)
+			{
+				string_id = IDS_SIGN_VERIFYING;
+			}
+			else if (signature_state == SIGNATURE_UNKNOWN)
+			{
+				// an app without verifiable file info (service/uwp) never gets verified
+				PITEM_APP_INFO ptr_app_info = _app_getappinfobyhash2 (ptr_log->app_hash);
+
+				if (ptr_app_info)
+				{
+					_r_obj_dereference (ptr_app_info);
+
+					string_id = IDS_SIGN_VERIFYING;
+				}
+				else
+				{
+					string_id = IDS_SIGN_UNSIGNED;
+				}
+			}
 			else
+			{
 				string_id = IDS_SIGN_ERROR;
+			}
 
 			_r_obj_movereference ((PVOID_PTR)&signature_str, _r_locale_getstring_ex (string_id));
 		}
@@ -3114,25 +3283,28 @@ VOID NTAPI _app_queue_notifyinformation (
 
 	hnotify = (HWND)_InterlockedCompareExchangePointer ((volatile PVOID_PTR)&config.hnotification, NULL, NULL);
 
-	if (hnotify)
+	if (hnotify && IsWindow (hnotify))
 	{
-		ptr_info = _r_mem_allocate (sizeof (ITEM_NOTIFYINFO));
+		ptr_info = (PITEM_NOTIFYINFO)_r_mem_allocate (sizeof (ITEM_NOTIFYINFO));
 
-		ptr_info->hicon = hicon;
-		ptr_info->signature_str = signature_str;
-		ptr_info->address_str = address_str;
-		ptr_info->host_str = host_str;
-		ptr_info->app_hash = ptr_log->app_hash;
+		if (ptr_info)
+		{
+			ptr_info->hicon = hicon;
+			ptr_info->signature_str = signature_str;
+			ptr_info->address_str = address_str;
+			ptr_info->host_str = host_str;
+			ptr_info->app_hash = ptr_log->app_hash;
 
-		hicon = NULL;
-		signature_str = NULL;
-		address_str = NULL;
-		host_str = NULL;
+			hicon = NULL;
+			signature_str = NULL;
+			address_str = NULL;
+			host_str = NULL;
 
-		// transfer ownership; the target window frees the info on success,
-		// we free it ourselves on failure (window is already destroyed)
-		if (!SendMessageW (hnotify, WM_NOTIFYINFO, 0, (LPARAM)ptr_info))
-			_app_notifyinfo_free (ptr_info);
+			// transfer ownership; the target window frees the info on success,
+			// we free it ourselves on failure (window is already destroyed)
+			if (!SendMessageW (hnotify, WM_NOTIFYINFO, 0, (LPARAM)ptr_info))
+				_app_notifyinfo_free (ptr_info);
+		}
 	}
 
 	_r_freelist_deleteitem (&context_free_list, context);
@@ -3290,7 +3462,7 @@ VOID _app_wufixenable (
 			_r_fs_deletefile (&config.wusvc_path->sr, NULL);
 
 		// TODO: windows cannot create symbolic link for another symlink, rewrite this
-		status = _r_fs_createhardlink (&config.svchost_path->sr, &config.wusvc_path->sr);
+		status = _r_fs_createhardlink (&config.wusvc_path->sr, &config.svchost_path->sr);
 
 		if (!NT_SUCCESS (status))
 			_r_fs_copyfile (&config.svchost_path->sr, &config.wusvc_path->sr, FALSE);

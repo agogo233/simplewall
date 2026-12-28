@@ -146,6 +146,10 @@ VOID _app_search_applyfilternow (
 	_In_opt_ PR_STRING search_string
 );
 
+// applies a pending debounced filter right away; call before any bulk action
+// (select all, delete, export, ...) that relies on the current hidden/visible state
+VOID _app_search_flush ();
+
 VOID _app_search_cleanup (
 	_In_opt_ HWND hwnd
 );

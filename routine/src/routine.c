@@ -2029,14 +2029,16 @@ VOID NTAPI _r_obj_swapreference (
 {
 	PVOID old_object;
 
+	// take a reference on the new object first, so that "new_object == *object_body"
+	// stays valid, then release the old one
+	if (new_object)
+		new_object = _r_obj_reference (new_object);
+
 	old_object = *object_body;
 	*object_body = new_object;
 
 	if (old_object)
 		_r_obj_dereference (old_object);
-
-	if (new_object)
-		new_object = _r_obj_reference (new_object);
 }
 
 //

@@ -88,12 +88,16 @@ VOID _app_getapptooltipstring (
 	{
 		_app_signature_request (app_hash);
 
+		_r_queuedlock_acquireshared (&lock_cache_information);
+
 		if (!_r_obj_isstringempty (ptr_app_info->version_info))
 		{
 			_r_obj_appendstringbuilder (&sb, SZ_TAB);
 			_r_obj_appendstringbuilder2 (&sb, &ptr_app_info->version_info->sr);
 			_r_obj_appendstringbuilder (&sb, SZ_CRLF);
 		}
+
+		_r_queuedlock_releaseshared (&lock_cache_information);
 	}
 
 	// compile
@@ -674,7 +678,8 @@ VOID _app_setinterfacestate (
 	LONG icon_id, icon_large, icon_small;
 	ENUM_INSTALL_TYPE install_type;
 
-	install_type = _wfp_getinstalltypecached ();
+	// query for real here (also refreshes the cache the tray/menu readers use)
+	install_type = _wfp_getinstalltype ();
 
 	icon_small = _r_dc_getsystemmetrics (SM_CXSMICON, dpi_value);
 	icon_large = _r_dc_getsystemmetrics (SM_CXICON, dpi_value);

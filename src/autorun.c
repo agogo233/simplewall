@@ -169,7 +169,10 @@ HRESULT _app_autorun_enable (
 
 		task_path = SysAllocString (_r_sys_getimagepath ());
 		task_directory = SysAllocString (_r_app_getdirectory ()->buffer);
-		task_args = SysAllocString (L"-minimized");
+
+		// honor the "start minimized" setting instead of always minimizing on boot
+		if (_r_config_getboolean_ex (L"IsStartMinimized", FALSE, NULL))
+			task_args = SysAllocString (L"-minimized");
 
 		IExecAction_put_Path (exec_action, task_path);
 		IExecAction_put_WorkingDirectory (exec_action, task_directory);
@@ -198,9 +201,16 @@ HRESULT _app_autorun_enable (
 	}
 	else
 	{
-		if (SUCCEEDED (ITaskFolder_GetTask (task_folder, task_name, &registered_task)))
+		status = ITaskFolder_GetTask (task_folder, task_name, &registered_task);
+
+		if (SUCCEEDED (status))
 		{
 			status = ITaskFolder_DeleteTask (task_folder, task_name, 0);
+		}
+		else
+		{
+			// the task not existing is the requested state; do not report an error
+			status = S_OK;
 		}
 
 		_app_autorun_clearrunkey ();
@@ -309,10 +319,16 @@ BOOLEAN _app_autorun_isenabled ()
 
 	status = ITaskFolder_GetTask (task_folder, task_name, &registered_task);
 
-	if (FAILED (status))
-		goto CleanupExit;
-
-	status = _r_skipuac_checkmodulepath (registered_task);
+	if (SUCCEEDED (status))
+	{
+		status = _r_skipuac_checkmodulepath (registered_task);
+	}
+	else
+	{
+		// versions before the scheduled-task autostart used a HKCU Run value;
+		// report it as enabled so the ui can migrate or clear it
+		status = _r_autorun_isenabled () ? S_OK : E_NOT_SET;
+	}
 
 CleanupExit:
 
@@ -329,4 +345,54 @@ CleanupExit:
 		ITaskService_Release (task_service);
 
 	return SUCCEEDED (status);
+}
+
+BOOLEAN _app_autorun_istaskexists ()
+{
+	IRegisteredTask *registered_task = NULL;
+	ITaskService *task_service = NULL;
+	ITaskFolder *task_folder = NULL;
+	VARIANT empty = {0};
+	BSTR task_name = NULL;
+	BOOLEAN is_exists = FALSE;
+	HRESULT status;
+
+	status = CoCreateInstance (&CLSID_TaskScheduler, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskService, &task_service);
+
+	if (FAILED (status))
+		goto CleanupExit;
+
+	V_VT (&empty) = VT_NULL;
+
+	status = ITaskService_Connect (task_service, empty, empty, empty, empty);
+
+	if (FAILED (status))
+		goto CleanupExit;
+
+	status = ITaskService_GetFolder (task_service, NULL, &task_folder);
+
+	if (FAILED (status))
+		goto CleanupExit;
+
+	task_name = SysAllocString (APP_AUTORUN_NAME);
+
+	status = ITaskFolder_GetTask (task_folder, task_name, &registered_task);
+
+	is_exists = SUCCEEDED (status);
+
+CleanupExit:
+
+	if (task_name)
+		SysFreeString (task_name);
+
+	if (registered_task)
+		IRegisteredTask_Release (registered_task);
+
+	if (task_folder)
+		ITaskFolder_Release (task_folder);
+
+	if (task_service)
+		ITaskService_Release (task_service);
+
+	return is_exists;
 }
