@@ -133,7 +133,7 @@ VOID _app_message_trayensure (
 	// probe tray icon
 	_r_tray_initialize (&nid, hwnd, &GUID_TrayIcon, RM_TRAYICON);
 
-	nid.uFlags |= NIF_TIP;
+	nid.uFlags |= NIF_TIP | NIF_SHOWTIP;
 
 	_r_str_copy (nid.szTip, RTL_NUMBER_OF (nid.szTip), _r_app_getname ());
 
