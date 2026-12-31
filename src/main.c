@@ -2186,13 +2186,22 @@ INT_PTR CALLBACK DlgProc (
 
 		case WM_NOTIFICATION:
 		{
-			HWND hnotify;
+			HWND hnotify, hbefore;
+			PITEM_LOG ptr_log;
 
 			if (_r_queuedlock_tryacquireexclusive (&lock_notify))
 			{
-				hnotify = _app_notify_getwindow ((PITEM_LOG)_r_obj_reference ((PITEM_LOG)lparam));
+				hbefore = _app_notify_getwindow (NULL);
+
+				ptr_log = (PITEM_LOG)_r_obj_reference (lparam);
+
+				hnotify = _app_notify_getwindow (ptr_log);
 
 				_r_queuedlock_releaseexclusive (&lock_notify);
+
+				// an existing window is only updated in place and does not consume the extra reference (a newly created one does, in WM_INITDIALOG)
+				if (hbefore == hnotify)
+					_r_obj_dereference (ptr_log);
 
 				SetWindowLongPtrW (hwnd, DWLP_MSGRESULT, (LONG_PTR)hnotify);
 

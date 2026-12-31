@@ -576,6 +576,17 @@ BOOLEAN _app_notify_killprocess (
 		return FALSE;
 	}
 
+	if (!ptr_app->real_path)
+	{
+		// uwp/service apps have no image path, nothing to match against
+		_r_show_message (hwnd, MB_OK | MB_ICONINFORMATION, NULL, _r_locale_getstring (IDS_KILLPROCESS_NOTFOUND));
+
+		_r_mem_free (spi);
+		_r_obj_dereference (ptr_app);
+
+		return FALSE;
+	}
+
 	file_name = _r_path_getbasenamestring (&ptr_app->real_path->sr);
 
 	// count running instances of the target image
@@ -906,7 +917,8 @@ VOID _app_notify_destroy (
 {
 	PNOTIFY_CONTEXT context;
 
-	_InterlockedCompareExchangePointer ((volatile PVOID_PTR)&config.hnotification, NULL, config.hnotification);
+	// unregister the window only when it is still the registered notification window
+	_InterlockedCompareExchangePointer ((volatile PVOID_PTR)&config.hnotification, NULL, hwnd);
 
 	context = _app_notify_getcontext (hwnd);
 
@@ -1381,28 +1393,32 @@ INT_PTR CALLBACK NotificationProc (
 					{
 						rule = _app_formataddress (ptr_log->af, 0, &ptr_log->remote_addr, ptr_log->remote_port, FMTADDR_AS_RULE);
 
-						ptr_rule = _app_addrule (NULL, NULL, NULL, FWP_DIRECTION_OUTBOUND, FWP_ACTION_PERMIT, ptr_log->protocol, ptr_log->af);
-
-						_r_obj_movereference ((PVOID_PTR)&ptr_rule->name, _r_obj_createstring2 (&rule->sr));
-						_r_obj_movereference ((PVOID_PTR)&ptr_rule->rule_remote, _r_obj_createstring2 (&rule->sr));
-
-						_app_ruleenable (ptr_rule, TRUE, FALSE);
-
-						_r_obj_addhashtableitem (ptr_rule->apps, app_hash, NULL);
-
-						_r_queuedlock_acquireexclusive (&lock_rules);
-						_r_obj_addlistitem_ex(rules_list, ptr_rule, &rule_idx);
-						_r_queuedlock_releaseexclusive (&lock_rules);
-
-						if (hmain)
+						if (rule)
 						{
-							_app_listview_addruleitem (hmain, ptr_rule, rule_idx, TRUE);
-							_app_listview_updateby_id (hmain, DATA_LISTVIEW_CURRENT, PR_UPDATE_TYPE);
+							ptr_rule = _app_addrule (NULL, NULL, NULL, FWP_DIRECTION_OUTBOUND, FWP_ACTION_PERMIT, ptr_log->protocol, ptr_log->af);
+
+							_r_obj_movereference ((PVOID_PTR)&ptr_rule->name, _r_obj_createstring2 (&rule->sr));
+							_r_obj_movereference ((PVOID_PTR)&ptr_rule->rule_remote, _r_obj_createstring2 (&rule->sr));
+
+							_app_ruleenable (ptr_rule, TRUE, FALSE);
+
+							_r_obj_addhashtableitem (ptr_rule->apps, app_hash, NULL);
+
+							_r_queuedlock_acquireexclusive (&lock_rules);
+							_r_obj_addlistitem_ex(rules_list, ptr_rule, &rule_idx);
+							_r_queuedlock_releaseexclusive (&lock_rules);
+
+							if (hmain)
+							{
+								_app_listview_addruleitem (hmain, ptr_rule, rule_idx, TRUE);
+								_app_listview_updateby_id (hmain, DATA_LISTVIEW_CURRENT, PR_UPDATE_TYPE);
+							}
+
+							_app_profile_save (hmain);
+
+							_r_obj_dereference (rule);
 						}
 
-						_app_profile_save (hmain);
-
-						_r_obj_dereference (rule);
 						_r_obj_dereference (ptr_log);
 					}
 

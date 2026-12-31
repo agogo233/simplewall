@@ -1004,29 +1004,32 @@ BOOLEAN _app_calculatefilehash (
 	*out_hcat_admin = NULL;
 	*out_file_hash = NULL;
 
-	if (_CryptCATAdminAcquireContext2 && !_CryptCATAdminAcquireContext2 (&hcat_admin, &DriverActionVerify, algorithm_id, NULL, 0))
+	if (_CryptCATAdminAcquireContext2)
+	{
+		if (!_CryptCATAdminAcquireContext2 (&hcat_admin, &DriverActionVerify, algorithm_id, NULL, 0))
+			return FALSE;
+	}
+	else if (!CryptCATAdminAcquireContext (&hcat_admin, &DriverActionVerify, 0))
 	{
 		return FALSE;
-	}
-	else
-	{
-		if (!CryptCATAdminAcquireContext (&hcat_admin, &DriverActionVerify, 0))
-			return FALSE;
 	}
 
 	file_hash = (PBYTE)_r_mem_allocate (file_hash_length);
 
-	if (_CryptCATAdminCalcHashFromFileHandle2 && !_CryptCATAdminCalcHashFromFileHandle2 (hcat_admin, hfile, &file_hash_length, file_hash, 0))
+	if (_CryptCATAdminCalcHashFromFileHandle2)
 	{
-		file_hash = (PBYTE)_r_mem_reallocate (file_hash, file_hash_length);
-
 		if (!_CryptCATAdminCalcHashFromFileHandle2 (hcat_admin, hfile, &file_hash_length, file_hash, 0))
 		{
-			CryptCATAdminReleaseContext (hcat_admin, 0);
+			file_hash = (PBYTE)_r_mem_reallocate (file_hash, file_hash_length);
 
-			_r_mem_free (file_hash);
+			if (!_CryptCATAdminCalcHashFromFileHandle2 (hcat_admin, hfile, &file_hash_length, file_hash, 0))
+			{
+				CryptCATAdminReleaseContext (hcat_admin, 0);
 
-			return FALSE;
+				_r_mem_free (file_hash);
+
+				return FALSE;
+			}
 		}
 	}
 	else
@@ -1130,11 +1133,9 @@ LONG _app_verifyfromfile (
 
 	trust_data.cbStruct = sizeof (WINTRUST_DATA);
 	trust_data.dwUIChoice = WTD_UI_NONE;
-	trust_data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
 	trust_data.pPolicyCallbackData = policy_callback;
 	trust_data.dwUnionChoice = union_choice;
 	trust_data.dwStateAction = WTD_STATEACTION_VERIFY;
-	trust_data.dwProvFlags = WTD_SAFER_FLAG | WTD_DISABLE_MD2_MD4;
 
 	if (union_choice == WTD_CHOICE_FILE)
 	{
@@ -1154,12 +1155,12 @@ LONG _app_verifyfromfile (
 	if (_r_config_getboolean_ex(L"IsOCSPEnabled", FALSE, NULL))
 	{
 		trust_data.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
-		trust_data.dwProvFlags = WTD_SAFER_FLAG;
+		trust_data.dwProvFlags = WTD_SAFER_FLAG | WTD_DISABLE_MD2_MD4;
 	}
 	else
 	{
 		trust_data.fdwRevocationChecks = WTD_REVOKE_NONE;
-		trust_data.dwProvFlags = WTD_SAFER_FLAG | WTD_CACHE_ONLY_URL_RETRIEVAL;
+		trust_data.dwProvFlags = WTD_SAFER_FLAG | WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_DISABLE_MD2_MD4;
 	}
 
 	trust_data.dwStateAction = WTD_STATEACTION_VERIFY;
@@ -2163,6 +2164,8 @@ PR_STRING _app_getfilehashinfo (
 	_r_crypt_getfilehash (BCRYPT_SHA256_ALGORITHM, NULL, hfile, &string);
 
 	_r_obj_movereference ((PVOID_PTR)&ptr_app->hash, string);
+
+	_r_obj_dereference (ptr_app);
 
 	return ptr_app->hash;
 }
