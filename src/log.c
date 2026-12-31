@@ -157,7 +157,9 @@ VOID _app_logclear (
 	if (!log_path)
 		return;
 
-	_r_fs_deletefile (&log_path->sr, NULL);
+	// deleting the file while it is still open (FILE_SHARE_DELETE) orphans every subsequent write
+	if (!hfile)
+		_r_fs_deletefile (&log_path->sr, NULL);
 
 	_r_obj_dereference (log_path);
 }
@@ -463,18 +465,87 @@ VOID _wfp_logsetoption (
 		_r_log (LOG_LEVEL_WARNING, NULL, L"FwpmEngineSetOption0", L"FWPM_ENGINE_MONITOR_IPSEC_CONNECTIONS", status);
 }
 
+// layer ids map to immutable layer keys; the lookup would otherwise cost a WMI
+// round trip per netevent. only the WFP netevent delivery thread touches this cache
+typedef struct _ITEM_LAYER_CACHE
+{
+	ULONG layer_id;
+	GUID key;
+	BOOLEAN is_established;
+	BOOLEAN is_used;
+} ITEM_LAYER_CACHE;
+
+static ITEM_LAYER_CACHE layer_cache[0x40];
+
+static BOOLEAN _wfp_layerlookup (
+	_In_ ULONG layer_id,
+	_Out_ PGUID out_layer_guid,
+	_Out_ PBOOLEAN out_is_established
+)
+{
+	ITEM_LAYER_CACHE *entry, *free_entry = NULL;
+	FWPM_LAYER0 *layer_ptr = NULL;
+	BOOLEAN is_established;
+	ULONG status;
+
+	for (entry = layer_cache; entry < &layer_cache[RTL_NUMBER_OF (layer_cache)]; ++entry)
+	{
+		if (entry->is_used)
+		{
+			if (entry->layer_id == layer_id)
+			{
+				*out_layer_guid = entry->key;
+				*out_is_established = entry->is_established;
+
+				return TRUE;
+			}
+		}
+		else if (!free_entry)
+		{
+			free_entry = entry;
+		}
+	}
+
+	status = FwpmLayerGetById0 (_wfp_getenginehandle (), layer_id, &layer_ptr);
+
+	if (status != ERROR_SUCCESS || !layer_ptr)
+	{
+		if (status != ERROR_SUCCESS && status != FWP_E_LAYER_NOT_FOUND)
+			_r_log (LOG_LEVEL_WARNING, NULL, L"FwpmLayerGetById0", NULL, status);
+
+		return FALSE;
+	}
+
+	is_established = IsEqualGUID (&layer_ptr->layerKey, &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V4) || IsEqualGUID (&layer_ptr->layerKey, &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V6);
+
+	if (free_entry)
+	{
+		free_entry->is_used = TRUE;
+		free_entry->layer_id = layer_id;
+		free_entry->key = layer_ptr->layerKey;
+		free_entry->is_established = is_established;
+	}
+
+	// the cache is a soft limit: if it is full, the lookup result is still valid, it just is not cached
+	*out_layer_guid = layer_ptr->layerKey;
+	*out_is_established = is_established;
+
+	FwpmFreeMemory0 ((PVOID_PTR)&layer_ptr);
+
+	return TRUE;
+}
+
 VOID CALLBACK _wfp_logcallback (
 	_In_ PITEM_LOG_CALLBACK log
 )
 {
 	PR_STRING filter_name = NULL, layer_name, path, sid_string = NULL;
 	FWPM_FILTER0 *filter_ptr = NULL;
-	FWPM_LAYER0 *layer_ptr = NULL;
 	PITEM_LOG ptr_log;
 	WCHAR buffer[0x80];
 	GUID layer_guid;
+	BOOLEAN is_established, is_myprovider = FALSE;
 	ULONG filter_weight = 0;
-	BOOLEAN is_myprovider = FALSE;
 	ULONG status;
 
 	if ((log->filter_id) == 0 || (log->layer_id) == 0)
@@ -483,29 +554,15 @@ VOID CALLBACK _wfp_logcallback (
 	if (log->is_allow && _r_config_getboolean_ex(L"IsExcludeClassifyAllow", TRUE, NULL))
 		return;
 
-	status = FwpmLayerGetById0 (_wfp_getenginehandle (), log->layer_id, &layer_ptr);
-
-	if (status != ERROR_SUCCESS || !layer_ptr)
-	{
-		if (status != ERROR_SUCCESS && status != FWP_E_LAYER_NOT_FOUND)
-			_r_log (LOG_LEVEL_WARNING, NULL, L"FwpmLayerGetById0", NULL, status);
-
+	if (!_wfp_layerlookup (log->layer_id, &layer_guid, &is_established))
 		return;
-	}
 
 	// do not process when tcp connection has been established, or when non-tcp traffic has been authorized
-	if (IsEqualGUID (&layer_ptr->layerKey, &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V4) || IsEqualGUID (&layer_ptr->layerKey, &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V6))
-	{
-		FwpmFreeMemory0 ((PVOID_PTR)&layer_ptr);
+	if (is_established)
 		return;
-	}
 
-	if (IsEqualGUID (&layer_ptr->layerKey, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4) || IsEqualGUID (&layer_ptr->layerKey, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6))
+	if (IsEqualGUID (&layer_guid, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4) || IsEqualGUID (&layer_guid, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6))
 		log->direction = FWP_DIRECTION_INBOUND; // HACK!!! (issue #581)
-
-	RtlCopyMemory (&layer_guid, &layer_ptr->layerKey, sizeof (GUID));
-
-	FwpmFreeMemory0 ((PVOID_PTR)&layer_ptr);
 
 	// get filter information
 	status = FwpmFilterGetById0 (_wfp_getenginehandle (), log->filter_id, &filter_ptr);

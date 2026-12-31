@@ -115,12 +115,6 @@ typedef enum _ENUM_INFO_DATA2
 #define SZ_LOG_BODY L"\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"," \
 	L"\"%s\",\"%s\",\"#%" TEXT (PRIu64) L"\",\"%s\",\"%s\"" SZ_CRLF
 
-#define SZ_HELP L"\"simplewall.exe -install\" - enable filtering." SZ_CRLF \
-	L"\"simplewall.exe -install -temp\" - enable filtering until reboot." SZ_CRLF \
-	L"\"simplewall.exe -install -silent\" - enable filtering without prompt." SZ_CRLF \
-	L"\"simplewall.exe -uninstall\" - remove all installed filters." SZ_CRLF \
-	L"\"simlewall.exe -help\" - show this message."
-
 #define DIVIDER_COPY L", "
 #define DIVIDER_APP L"|"
 #define DIVIDER_RULE L";"
@@ -148,7 +142,6 @@ typedef enum _ENUM_INFO_DATA2
 
 #define LV_GROUP_ID_ALLOWED 0
 #define LV_GROUP_ID_BLOCKED 1
-#define LV_GROUP_ID_CUSTOM 2
 #define LV_HIDDEN_GROUP_ID GENERAL_ID
 
 #define STATUSBAR_PARTS_COUNT 3

@@ -6,8 +6,6 @@
 
 typedef struct _SEARCHCONTROL_BUTTON
 {
-	LPCWSTR settings_name;
-
 	union
 	{
 		ULONG flags;
@@ -39,8 +37,6 @@ typedef struct _SEARCH_CONTEXT
 	WNDPROC wnd_proc;
 
 	SEARCHCONTROL_BUTTON search_button;
-	SEARCHCONTROL_BUTTON regex_button;
-	SEARCHCONTROL_BUTTON case_button;
 
 	union
 	{
@@ -68,8 +64,6 @@ typedef struct _SEARCH_CONTEXT
 #define SC_BUTTON_COUNT 1
 
 #define SC_IMAGE_SEARCH 0
-#define SC_IMAGE_REGEX 1
-#define SC_IMAGE_CASE 1
 
 VOID _app_search_initialize (
 	_Inout_ PSEARCH_CONTEXT context

@@ -6,7 +6,8 @@
 static VOID _app_network_update_stats_values (
 	_Inout_ PITEM_NETWORK ptr_network,
 	_In_ ULONG64 bytes_in,
-	_In_ ULONG64 bytes_out
+	_In_ ULONG64 bytes_out,
+	_In_ BOOLEAN is_absolute
 )
 {
 	ULONG64 bytes_delta, current_tick, elapsed;
@@ -30,12 +31,17 @@ static VOID _app_network_update_stats_values (
 
 	bytes_delta = bytes_in >= ptr_network->last_bytes_in ? bytes_in - ptr_network->last_bytes_in : 0;
 
-	_InterlockedExchangeAdd64 (&ptr_network->download_total, bytes_delta);
+	// absolute counters are applied by the caller; only the delta feeds the speed
+	if (!is_absolute)
+		_InterlockedExchangeAdd64 (&ptr_network->download_total, bytes_delta);
+
 	_InterlockedExchange64 (&ptr_network->download_speed, (bytes_delta * 1000) / elapsed);
 
 	bytes_delta = bytes_out >= ptr_network->last_bytes_out ? bytes_out - ptr_network->last_bytes_out : 0;
 
-	_InterlockedExchangeAdd64 (&ptr_network->upload_total, bytes_delta);
+	if (!is_absolute)
+		_InterlockedExchangeAdd64 (&ptr_network->upload_total, bytes_delta);
+
 	_InterlockedExchange64 (&ptr_network->upload_speed, (bytes_delta * 1000) / elapsed);
 
 	ptr_network->last_bytes_in = bytes_in;
@@ -74,7 +80,7 @@ static VOID _app_network_update_tcp4_stats (
 	status = GetPerTcpConnectionEStats (&tcp_row, TcpConnectionEstatsData, (PUCHAR)&data_rw, 0, sizeof (data_rw), NULL, 0, 0, (PUCHAR)&data_rod, 0, sizeof (TCP_ESTATS_DATA_ROD_v0));
 
 	if (status == NO_ERROR && data_rw.EnableCollection)
-		_app_network_update_stats_values (ptr_network, data_rod.DataBytesIn, data_rod.DataBytesOut);
+		_app_network_update_stats_values (ptr_network, data_rod.DataBytesIn, data_rod.DataBytesOut, FALSE);
 }
 
 static VOID _app_network_update_tcp6_stats (
@@ -110,7 +116,7 @@ static VOID _app_network_update_tcp6_stats (
 	status = GetPerTcp6ConnectionEStats (&tcp_row, TcpConnectionEstatsData, (PUCHAR)&data_rw, 0, sizeof (TCP_ESTATS_DATA_RW_v0), NULL, 0, 0, (PUCHAR)&data_rod, 0, sizeof (TCP_ESTATS_DATA_ROD_v0));
 
 	if (status == NO_ERROR && data_rw.EnableCollection)
-		_app_network_update_stats_values (ptr_network, data_rod.DataBytesIn, data_rod.DataBytesOut);
+		_app_network_update_stats_values (ptr_network, data_rod.DataBytesIn, data_rod.DataBytesOut, FALSE);
 }
 
 static VOID _app_network_update_udp_stats (
@@ -155,7 +161,8 @@ static VOID _app_network_update_udp_stats (
 		_InterlockedExchange64 (&ptr_network->upload_speed, 0);
 	}
 
-	_app_network_update_stats_values (ptr_network, snapshot.received, snapshot.sent);
+	// snapshot counters are absolute; the totals are applied right below, only the speed comes from the delta
+	_app_network_update_stats_values (ptr_network, snapshot.received, snapshot.sent, TRUE);
 
 	_InterlockedExchange64 (&ptr_network->download_total, snapshot.received);
 	_InterlockedExchange64 (&ptr_network->upload_total, snapshot.sent);
@@ -279,7 +286,7 @@ VOID _app_network_generatetable (
 	allocated_size = required_size;
 	buffer = _r_mem_allocate (allocated_size);
 
-	if (required_size)
+	if (required_size && buffer)
 	{
 		tcp4_table = (PMIB_TCPTABLE_OWNER_MODULE)buffer;
 		status = GetExtendedTcpTable (tcp4_table, &required_size, FALSE, AF_INET, TCP_TABLE_OWNER_MODULE_ALL, 0);
@@ -368,6 +375,8 @@ VOID _app_network_generatetable (
 
 	if (required_size)
 	{
+		BOOLEAN has_buffer;
+
 		if (allocated_size < required_size)
 		{
 			buffer = _r_mem_reallocate (buffer, required_size);
@@ -375,10 +384,12 @@ VOID _app_network_generatetable (
 			allocated_size = required_size;
 		}
 
+		has_buffer = buffer != NULL;
+
 		tcp6_table = (PMIB_TCP6TABLE_OWNER_MODULE)buffer;
 		status = GetExtendedTcpTable (tcp6_table, &required_size, FALSE, AF_INET6, TCP_TABLE_OWNER_MODULE_ALL, 0);
 
-		if (status == NO_ERROR)
+		if (has_buffer && status == NO_ERROR)
 		{
 			for (ULONG i = 0; i < tcp6_table->dwNumEntries; i++)
 			{
@@ -456,6 +467,8 @@ VOID _app_network_generatetable (
 
 	if (required_size)
 	{
+		BOOLEAN has_buffer;
+
 		if (allocated_size < required_size)
 		{
 			buffer = _r_mem_reallocate (buffer, required_size);
@@ -463,10 +476,12 @@ VOID _app_network_generatetable (
 			allocated_size = required_size;
 		}
 
+		has_buffer = buffer != NULL;
+
 		udp4_table = (PMIB_UDPTABLE_OWNER_MODULE)buffer;
 		status = GetExtendedUdpTable (udp4_table, &required_size, FALSE, AF_INET, UDP_TABLE_OWNER_MODULE, 0);
 
-		if (status == NO_ERROR)
+		if (has_buffer && status == NO_ERROR)
 		{
 			udp4_complete = TRUE;
 
@@ -534,16 +549,20 @@ VOID _app_network_generatetable (
 
 	if (required_size)
 	{
+		BOOLEAN has_buffer;
+
 		if (allocated_size < required_size)
 		{
 			buffer = _r_mem_reallocate (buffer, required_size);
 			allocated_size = required_size;
 		}
 
+		has_buffer = buffer != NULL;
+
 		udp6_table = (PMIB_UDP6TABLE_OWNER_MODULE)buffer;
 		status = GetExtendedUdpTable (udp6_table, &required_size, FALSE, AF_INET6, UDP_TABLE_OWNER_MODULE, 0);
 
-		if (status == NO_ERROR)
+		if (has_buffer && status == NO_ERROR)
 		{
 			udp6_complete = TRUE;
 

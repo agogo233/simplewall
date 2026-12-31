@@ -21,15 +21,22 @@ upstream:
 - `bin/` — shipped data files: `i18n/*.ini` translation sources,
   `simplewall.lng` (compiled, UTF-16LE; regenerate, do not hand-edit),
   `profile_internal.bin/.xml` built-in rules, `Readme.txt`, `History.txt`.
-- `VERSION` — upstream download pointers used by the in-app updater.
+- `VERSION` — build-time record of version/language/rules timestamps plus
+  upstream URLs. The in-app updater uses the hardcoded URL in
+  `routine/src/rapp.h` (`_r_app_getupdate_url`), not this file; with the
+  automatic update check disabled (below) it is purely informational.
 
 ## Building
 
-- CI (`.github/workflows/build.yml`) builds `Release|x64` and
-  `Release|ARM64` with MSBuild (VS2022 / toolset v143) on `windows-latest`.
-- `build_locale.py` compiles `bin/i18n/*.ini` into `bin/simplewall.lng`.
-- `build.bat` / `build_simplewall_rules.bat` invoke the external sibling
-  `builder` checkout; they are optional local tooling, not part of CI.
+- CI (`.github/workflows/build.yml`) builds `Release|x64` (published) and
+  `Release|ARM64` (compile check only) with MSBuild (VS2022 / toolset v143)
+  on `windows-latest`.
+- `build_locale.py` compiles `bin/i18n/*.ini` into `bin/simplewall.lng`;
+  CI stamps it with the `language=` timestamp recorded in `VERSION`
+  (via `--timestamp`) instead of the checkout-time mtime.
+- `build_simplewall_rules.bat` (with `strip_lznt1_terminator.ps1`) invokes
+  the external sibling `builder` checkout and is the only regeneration path
+  for `bin/profile_internal.bin`; optional local tooling, not part of CI.
 
 ## Fork-specific behaviour (do not "fix" back to upstream without checking)
 
@@ -41,6 +48,22 @@ upstream:
   cached; UI updates for them are marshalled to the window thread.
 - The tray icon is re-ensured by a timer after boot (issue #1844) —
   startup races are expected, not a sign of a hung process.
+- The vendored routine contains one local modification: `_r_obj_swapreference`
+  (routine.c) with corrected reference semantics (the new value is referenced
+  *before* the swap so the caller's input reference is consumed, then the old
+  value is released; `log.c` and `notifications.c` rely on that contract).
+  If re-syncing routine from upstream, preserve this fix — upstream still has
+  the buggy version.
+- The automatic update check at startup is disabled (`APP_HAVE_UPDATES`
+  removed from the vcxproj); the manual "Check for updates" menu item remains
+  and still points at the upstream release page.
+- `APP_BETA` is removed: release builds report version type "Release".
+- The search bar's regex/case buttons are removed (upstream disabled them;
+  the leftover hit-test paths were dead and produced wrong hit rects).
+- Log writing is cached per WFP layer id to avoid a WMI round trip per
+  netevent (static cache in `log.c`, netevent-thread only).
+- UDP traffic measurement (`udp_stats_stop`) joins the consumer thread with
+  a 10 s timeout instead of `INFINITE`, mirroring the file monitor stop.
 
 ## Conventions for changes
 

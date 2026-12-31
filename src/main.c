@@ -185,7 +185,7 @@ VOID _app_config_apply (
 )
 {
 	HMENU hmenu;
-	BOOLEAN is_enabled, new_val;
+	BOOLEAN is_enabled, new_val = FALSE;
 
 	switch (ctrl_id)
 	{
@@ -1356,11 +1356,9 @@ INT_PTR CALLBACK SettingsProc (
 				{
 					HWND hctrl;
 					BOOLEAN is_enabled, is_postmessage;
-					//BOOLEAN is_logging_enabled;
 
 					is_postmessage = (lparam == WM_APP);
 					is_enabled = _r_button_ischecked (hwnd, ctrl_id);
-					//is_logging_enabled = is_enabled || _r_button_ischecked (hwnd, IDC_ENABLEUILOG_CHK);
 
 					if (!is_postmessage)
 					{

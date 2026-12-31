@@ -98,7 +98,7 @@ HRESULT _app_autorun_enable (
 		if (FAILED (status))
 			goto CleanupExit;
 
-		for (TASK_COMPATIBILITY i = TASK_COMPATIBILITY_V2_4; i != TASK_COMPATIBILITY_V2; --i)
+		for (TASK_COMPATIBILITY i = TASK_COMPATIBILITY_V2_4; i != TASK_COMPATIBILITY_V1; --i)
 		{
 			status = ITaskSettings_put_Compatibility (task_settings, i);
 

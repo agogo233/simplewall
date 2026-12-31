@@ -45,11 +45,18 @@ jobs:
       - name: Build x64 Release
         run: msbuild simplewall.sln /p:Configuration=Release /p:Platform=x64
 
+      # ARM64 is compile-verified only; no arm64 artifact is published
       - name: Build ARM64 Release
         run: msbuild simplewall.sln /p:Configuration=Release /p:Platform=ARM64
 
       - name: Build locale
-        run: python build_locale.py --name-short=simplewall
+        shell: pwsh
+        run: |
+          # stamp the language file with the timestamp recorded in VERSION instead of the
+          # checkout-time mtime, so compiled artifacts keep matching the VERSION language version
+          $language = (Select-String -Path VERSION -Pattern '^language=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+          if (-not $language) { throw "VERSION does not contain a language= timestamp" }
+          python build_locale.py --name-short=simplewall --timestamp=$language
 
       - name: Prepare artifact
         shell: pwsh

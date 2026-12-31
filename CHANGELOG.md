@@ -1,4 +1,21 @@
-﻿v3.9.3 Beta (20 December 2026)
+﻿Local changes (unreleased)
+- fixed "Select all" and bulk operations affecting items hidden by the search filter
+- fixed race condition in app timers which could lead to crash or double free
+- fixed possible buffer overread when loading malformed profile file
+- fixed profile version range validation
+- fixed concurrent access to the apps table
+- fixed custom rules toggled in the app editor not taking effect until the profile was re-applied
+- merged legacy 8.3 short path app entries into their long path counterparts and dropped rule references to missing apps (issue #640)
+- deprecated insecure "Encrypted" profile type (hardcoded key); it is grayed out in menu and new profiles are saved as compressed instead, existing encrypted profiles remain readable
+- fixed crashes and resource leaks in notification handling, catalog signature verification and network table enumeration
+- fixed log clearing deleting the log file while it is still open
+- cached wfp layer lookups in the logging callback to reduce per-event overhead
+- the udp traffic measurement is stopped with a timeout instead of blocking the ui thread forever
+- disabled the automatic update check at startup
+- removed unused regex and case sensitive button remnants from the search bar
+- fixed the autostart scheduled task setup not falling back to the classic Task Scheduler compatibility level
+
+v3.9.3 Beta (20 December 2026)
 - added auto rules: allow/block by publisher or versioned folder (pull request #2175) [thx @GeneralTITO]
 - fixed highest CPU usage (20% and above) when resolving network addresses enabled (issue #2121)
 - fixed invalid layout code resizing (issue #2178)
@@ -27,16 +44,6 @@ v3.9.2 Beta (21 November 2026)
 * fixed GDI memory leak (issue #2135)
 * updated port services list
 * updated project sdk
-
-Local changes (unreleased)
-- fixed "Select all" and bulk operations affecting items hidden by the search filter
-- fixed race condition in app timers which could lead to crash or double free
-- fixed possible buffer overread when loading malformed profile file
-- fixed profile version range validation
-- fixed concurrent access to the apps table
-- fixed custom rules toggled in the app editor not taking effect until the profile was re-applied
-- merged legacy 8.3 short path app entries into their long path counterparts and dropped rule references to missing apps (issue #640)
-- deprecated insecure "Encrypted" profile type (hardcoded key); it is grayed out in menu and new profiles are saved as compressed instead, existing encrypted profiles remain readable
 
 v3.9.1 Beta (22 July 2026)
 

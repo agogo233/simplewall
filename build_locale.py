@@ -125,6 +125,7 @@ def parse_locale (path):
 def main ():
 	parser = argparse.ArgumentParser (add_help=False, description='Build project locale.')
 	parser.add_argument ('--name-short', help='project short name', required=True)
+	parser.add_argument ('--timestamp', type=int, help='language timestamp to stamp into the language file; when omitted the newest modification time of the translation sources is used')
 
 	args = parser.parse_args ()
 
@@ -171,15 +172,18 @@ def main ():
 		return 1
 
 	# get the localization timestamp
-	locale_timestamp = 0
+	if args.timestamp is not None:
+		locale_timestamp = args.timestamp
+	else:
+		locale_timestamp = 0
 
-	for name in i18n_files:
-		lastmod = os.path.getmtime (os.path.join (i18n_directory, name))
+		for name in i18n_files:
+			lastmod = os.path.getmtime (os.path.join (i18n_directory, name))
 
-		if lastmod > locale_timestamp:
-			locale_timestamp = lastmod
+			if lastmod > locale_timestamp:
+				locale_timestamp = lastmod
 
-	locale_timestamp = int (locale_timestamp)
+		locale_timestamp = int (locale_timestamp)
 
 	# write the language content
 	log_status ('Write updated language content')

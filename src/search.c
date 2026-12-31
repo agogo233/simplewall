@@ -32,8 +32,6 @@ VOID _app_search_initialize (
 	context->dc_brush = (HBRUSH)GetStockObject (DC_BRUSH);
 
 	context->search_button.index = SC_IMAGE_SEARCH;
-	context->regex_button.index = SC_IMAGE_REGEX;
-	context->case_button.index = SC_IMAGE_CASE;
 
 	if (IsThemeActive ())
 	{
@@ -114,30 +112,6 @@ VOID _app_search_initializeimages (
 	if (NT_SUCCESS (status))
 	{
 		_r_imagelist_replace (context->himglist, hbitmap, NULL, SC_IMAGE_SEARCH);
-
-		DeleteObject (hbitmap);
-	}
-
-	// regex button
-	name = _r_theme_isenabled () ? MAKEINTRESOURCE (IDP_REGEX_LIGHT) : MAKEINTRESOURCE (IDP_REGEX_DARK);
-
-	status = _r_res_loadimage (_r_sys_getimagebase (), L"PNG", name, &GUID_ContainerFormatPng, context->image_width, context->image_height, &hbitmap);
-
-	if (NT_SUCCESS (status))
-	{
-		_r_imagelist_replace (context->himglist, hbitmap, NULL, SC_IMAGE_REGEX);
-
-		DeleteObject (hbitmap);
-	}
-
-	// case button
-	name = _r_theme_isenabled () ? MAKEINTRESOURCE (IDP_CASE_LIGHT) : MAKEINTRESOURCE (IDP_CASE_DARK);
-
-	status = _r_res_loadimage (_r_sys_getimagebase (), L"PNG", name, &GUID_ContainerFormatPng, context->image_width, context->image_height, &hbitmap);
-
-	if (NT_SUCCESS (status))
-	{
-		_r_imagelist_replace (context->himglist, hbitmap, NULL, SC_IMAGE_CASE);
 
 		DeleteObject (hbitmap);
 	}
@@ -267,8 +241,6 @@ VOID _app_search_paintbuttons (
 )
 {
 	_app_search_drawbutton (context, &context->search_button, hdc, wnd_rect);
-	//_app_search_drawbutton (context, &context->regex_button, hdc, wnd_rect);
-	//_app_search_drawbutton (context, &context->case_button, hdc, wnd_rect);
 }
 
 VOID _app_search_getbuttonrect (
@@ -284,10 +256,6 @@ VOID _app_search_getbuttonrect (
 	btn_rect->top += context->cx_border;
 	btn_rect->right -= context->cx_border;
 	btn_rect->bottom -= context->cx_border;
-
-	// shift the button rect to the left based on the button index
-	btn_rect->left -= ((context->cx_width + context->cx_border - 1) * (SC_BUTTON_COUNT - 1 - button->index));
-	btn_rect->right -= ((context->cx_width + context->cx_border - 1) * (SC_BUTTON_COUNT - 1 - button->index));
 }
 
 BOOLEAN _app_search_isstringfound (
@@ -931,16 +899,13 @@ VOID _app_search_controlpaintcuebanner (
 	_r_obj_dereference (string);
 }
 
-FORCEINLINE _app_search_ishot (
+FORCEINLINE BOOLEAN _app_search_ishot (
 	_In_ PSEARCH_CONTEXT context,
 	_In_ BOOLEAN is_washot,
-	_In_ BOOLEAN is_oldsearchhot,
-	_In_ BOOLEAN is_oldregexhot,
-	_In_ BOOLEAN is_oldcasehot
-
+	_In_ BOOLEAN is_oldsearchhot
 )
 {
-	if (is_washot != !!context->is_hot || is_oldsearchhot != !!context->search_button.is_hot || is_oldregexhot != !!context->regex_button.is_hot || is_oldcasehot != !!context->case_button.is_hot)
+	if (is_washot != !!context->is_hot || is_oldsearchhot != !!context->search_button.is_hot)
 		return TRUE;
 
 	return FALSE;
@@ -1034,16 +999,6 @@ LRESULT CALLBACK _app_search_subclass_proc (
 			if (PtInRect (&btn_rect, point))
 				return HTBORDER;
 
-			_app_search_getbuttonrect (context, &context->regex_button, &wnd_rect, &btn_rect);
-
-			if (PtInRect (&btn_rect, point))
-				return HTBORDER;
-
-			_app_search_getbuttonrect (context, &context->case_button, &wnd_rect, &btn_rect);
-
-			if (PtInRect (&btn_rect, point))
-				return HTBORDER;
-
 			break;
 		}
 
@@ -1065,12 +1020,6 @@ LRESULT CALLBACK _app_search_subclass_proc (
 
 			_app_search_getbuttonrect (context, &context->search_button, &wnd_rect, &btn_rect);
 			context->search_button.is_pushed = PtInRect (&btn_rect, point);
-
-			_app_search_getbuttonrect (context, &context->regex_button, &wnd_rect, &btn_rect);
-			context->regex_button.is_pushed = PtInRect (&btn_rect, point);
-
-			_app_search_getbuttonrect (context, &context->case_button, &wnd_rect, &btn_rect);
-			context->case_button.is_pushed = PtInRect (&btn_rect, point);
 
 			SetCapture (hwnd);
 
@@ -1104,29 +1053,9 @@ LRESULT CALLBACK _app_search_subclass_proc (
 				_r_ctrl_setstring (hwnd, 0, L"");
 			}
 
-			//_app_search_getbuttonrect (context, &context->regex_button, &wnd_rect, &btn_rect);
-			//
-			//if (PtInRect (&btn_rect, point))
-			//{
-			//	context->regex_button.is_active = !context->regex_button.is_active;
-			//
-			//	_r_config_setboolean (context->regex_button.settings_name, !!context->regex_button.is_active, NULL);
-			//}
-
-			//_app_search_getbuttonrect (context, &context->case_button, &wnd_rect, &btn_rect);
-			//
-			//if (PtInRect (&btn_rect, point))
-			//{
-			//	context->case_button.is_active = !context->case_button.is_active;
-			//
-			//	_r_config_setboolean (context->case_button.settings_name, !!context->case_button.is_active, NULL);
-			//}
-
 			if (GetCapture () == hwnd)
 			{
 				context->search_button.is_pushed = FALSE;
-				context->regex_button.is_pushed = FALSE;
-				context->case_button.is_pushed = FALSE;
 
 				ReleaseCapture ();
 			}
@@ -1138,10 +1067,8 @@ LRESULT CALLBACK _app_search_subclass_proc (
 
 		case WM_CAPTURECHANGED:
 		{
-			// capture can be lost without a button-up (menus, modal dialogs); clear the pushed state so the buttons don't stay painted down
+			// capture can be lost without a button-up (menus, modal dialogs); clear the pushed state so the button does not stay painted down
 			context->search_button.is_pushed = FALSE;
-			context->regex_button.is_pushed = FALSE;
-			context->case_button.is_pushed = FALSE;
 
 			RedrawWindow (hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE);
 
@@ -1202,7 +1129,7 @@ LRESULT CALLBACK _app_search_subclass_proc (
 			RECT wnd_rect;
 			POINT point = {0};
 			ULONG position;
-			BOOLEAN is_oldcasehot, is_oldregexhot, is_oldsearchhot, is_washot;
+			BOOLEAN is_oldsearchhot, is_washot;
 
 			// get the screen coordinates of the mouse
 			position = GetMessagePos ();
@@ -1216,16 +1143,8 @@ LRESULT CALLBACK _app_search_subclass_proc (
 
 			is_washot = !!context->is_hot;
 			is_oldsearchhot = !!context->search_button.is_hot;
-			is_oldregexhot = !!context->regex_button.is_hot;
-			is_oldcasehot = !!context->case_button.is_hot;
 
 			context->is_hot = PtInRect (&wnd_rect, point);
-
-			// get the position of the inserted button
-			//_app_search_getbuttonrect (context, &context->regex_button, &wnd_rect, &btn_rect);
-			//
-			//is_washot = !!context->regex_button.is_hot;
-			//context->regex_button.is_hot = PtInRect (&btn_rect, point);
 
 			// check that the mouse is within the inserted button
 			if (!context->is_hottrack)
@@ -1242,7 +1161,7 @@ LRESULT CALLBACK _app_search_subclass_proc (
 
 			// Note: the buttons are painted in the non-client area, so the frame must be invalidated for the hot state to become visible. only redraw
 			// on the hot-state transition since WM_MOUSEMOVE is generated for every mouse movement. (dmex)
-			if (_app_search_ishot (context, is_washot, is_oldsearchhot, is_oldregexhot, is_oldcasehot))
+			if (_app_search_ishot (context, is_washot, is_oldsearchhot))
 				RedrawWindow (hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE);
 
 			break;
@@ -1267,12 +1186,6 @@ LRESULT CALLBACK _app_search_subclass_proc (
 
 			_app_search_getbuttonrect (context, &context->search_button, &wnd_rect, &btn_rect);
 			context->search_button.is_hot = PtInRect (&btn_rect, point);
-
-			_app_search_getbuttonrect (context, &context->regex_button, &wnd_rect, &btn_rect);
-			context->regex_button.is_hot = PtInRect (&btn_rect, point);
-
-			_app_search_getbuttonrect (context, &context->case_button, &wnd_rect, &btn_rect);
-			context->case_button.is_hot = PtInRect (&btn_rect, point);
 
 			RedrawWindow (hwnd, NULL, NULL, RDW_FRAME | RDW_INVALIDATE);
 

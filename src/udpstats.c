@@ -571,18 +571,25 @@ VOID udp_stats_stop (
 	if (stats->hconsumer != INVALID_PROCESSTRACE_HANDLE)
 		CloseTrace (stats->hconsumer);
 
+	BOOLEAN is_threadjoined = TRUE; // no consumer to join
+
 	if (stats->hthread)
 	{
-		_r_sys_waitforsingleobject (stats->hthread, INFINITE);
+		// a stuck ProcessTrace consumer must not hang the ui thread forever; on timeout the consumer is
+		// left running and its handle is kept until process exit
+		is_threadjoined = (_r_sys_waitforsingleobject (stats->hthread, _r_calc_seconds2milliseconds (10)) == STATUS_WAIT_0);
 
-		NtClose (stats->hthread);
+		if (is_threadjoined)
+		{
+			NtClose (stats->hthread);
 
-		stats->hthread = NULL;
+			stats->hthread = NULL;
+		}
 	}
 
 	stats->hconsumer = INVALID_PROCESSTRACE_HANDLE;
 
-	if (stats->hguard)
+	if (stats->hguard && is_threadjoined)
 	{
 		if (stats->is_owns_guard)
 			NtReleaseSemaphore (stats->hguard, 1, NULL);
