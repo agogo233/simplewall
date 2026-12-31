@@ -479,7 +479,7 @@ static ITEM_LAYER_CACHE layer_cache[0x40];
 
 static BOOLEAN _wfp_layerlookup (
 	_In_ ULONG layer_id,
-	_Out_ PGUID out_layer_guid,
+	_Out_ LPGUID out_layer_guid,
 	_Out_ PBOOLEAN out_is_established
 )
 {
